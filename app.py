@@ -641,13 +641,13 @@ def _run_search_and_score_job(
 
 class SearchScoreRequest(BaseModel):
     query: str = ""
-    source: str = "tiktok"
-    count: int = 2
+    source: str = "tiktok_only"
+    count: int = 5
     max_duration: int = 90
     trending_only: bool = True
     min_views: int = 0
     hunt_until_pass: bool = True
-    max_scan: int = 6
+    max_scan: int = 12
     skip_seen: bool = True
     goal: str = "both"
     custom_caption: str = ""
@@ -898,7 +898,7 @@ def start_search_job(req: SearchScoreRequest):
         raise HTTPException(status_code=400, detail="Vui lòng nhập từ khóa tìm video hoặc dán đường link video.")
 
     count = max(1, min(10, req.count))
-    max_scan = max(count, min(15, req.max_scan))
+    max_scan = max(count, min(20, req.max_scan))
     job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:5]}"
     job_obj = {
         "job_id": job_id,
