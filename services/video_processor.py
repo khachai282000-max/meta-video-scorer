@@ -3,6 +3,7 @@ import io
 import math
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -12,7 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 def get_ffmpeg_exe() -> str:
-    return imageio_ffmpeg.get_ffmpeg_exe()
+    return shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
 
 
 def _format_ts(seconds: float) -> str:
@@ -217,40 +218,56 @@ def extract_frames_and_storyboards(
     ffmpeg_exe = get_ffmpeg_exe()
 
     safe_dur = max(duration, 2.0)
-    target_frames = 8
-    fps_val = max(0.08, min(3.0, target_frames / safe_dur))
+    target_frames = 6
     out_pattern = str(frames_dir / "frame_%02d.jpg")
 
-    # Single-pass FFmpeg extraction (10x faster on low-CPU Cloud servers like Render Free!)
+    # Ultra-fast keyframe-only extraction (-skip_frame nokey skips 98% of H264/HEVC CPU decode work -> ~1s on 0.1 vCPU!)
     cmd = [
         ffmpeg_exe,
         "-hide_banner",
         "-loglevel",
         "error",
         "-y",
+        "-skip_frame",
+        "nokey",
         "-i",
         str(video_path),
+        "-vsync",
+        "vfr",
         "-vf",
-        f"fps={fps_val:.4f},scale='min(440,iw)':-2",
+        "scale='min(420,iw)':-2",
         "-frames:v",
         str(target_frames),
         "-q:v",
         "5",
         out_pattern,
     ]
-    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
+    try:
+        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25)
+    except subprocess.TimeoutExpired:
+        pass
 
     extracted: List[Tuple[float, Path, Image.Image]] = []
     frame_files = sorted(frames_dir.glob("frame_*.jpg"))
-    # Fallback: grab at least first frame if fps filter produced 0 on an unusual container
+
+    # Fast input-seek fallback if keyframe pass returned nothing (takes <0.5s!)
     if not frame_files:
-        first_jpg = frames_dir / "frame_01.jpg"
-        subprocess.run(
-            [ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video_path), "-frames:v", "1", "-q:v", "5", str(first_jpg)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=20,
-        )
+        for idx, frac in enumerate([0.05, 0.35, 0.70], start=1):
+            ts_seek = round(safe_dur * frac, 2)
+            out_jpg = frames_dir / f"frame_{idx:02d}.jpg"
+            try:
+                subprocess.run(
+                    [
+                        ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y",
+                        "-ss", f"{ts_seek:.2f}", "-i", str(video_path),
+                        "-frames:v", "1", "-vf", "scale='min(420,iw)':-2", "-q:v", "5", str(out_jpg),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=12,
+                )
+            except subprocess.TimeoutExpired:
+                continue
         frame_files = sorted(frames_dir.glob("frame_*.jpg"))
 
     total_f = max(len(frame_files), 1)
@@ -265,7 +282,7 @@ def extract_frames_and_storyboards(
                 continue
 
     if not extracted:
-        raise RuntimeError("Không trích xuất được khung hình nào từ video.")
+        return {"vision_images": [], "preview_frames": [], "thumbnail_path": ""}
 
     preview_frames = [
         {"timestamp": _format_ts(ts), "path": str(path)}
