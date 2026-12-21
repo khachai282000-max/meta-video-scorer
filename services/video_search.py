@@ -1,6 +1,8 @@
 import os
 import random
 import re
+import time
+import unicodedata
 import uuid
 import html
 import urllib.parse
@@ -11,6 +13,12 @@ from typing import Callable, Dict, List, Optional, Any, Set
 import httpx
 import yt_dlp
 import imageio_ffmpeg
+
+
+def _strip_accents(text: str) -> str:
+    s = (text or "").lower().replace("đ", "d")
+    s = unicodedata.normalize("NFD", s)
+    return "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
 
 
 def get_ffmpeg_exe() -> str:
@@ -24,58 +32,51 @@ def _sanitize_filename(name: str) -> str:
 
 def _search_tiktok_urls_via_web(
     query: str,
-    limit: int = 16,
+    limit: int = 12,
     trending_only: bool = True,
     exclude_ids: Optional[Set[str]] = None,
 ) -> List[Dict[str, str]]:
-    """Discover fresh public TikTok /video/ URLs matching query via ddgs, skipping already-seen IDs."""
+    """Discover fresh public TikTok /video/ URLs fast (<= 16s time budget, cloud-IP safe)."""
     from ddgs import DDGS
 
     excluded = exclude_ids or set()
     found: List[Dict[str, str]] = []
     seen = set()
+    started = time.monotonic()
 
-    # Diverse Vietnamese commercial/fashion/review discovery angles so repeated searches keep finding NEW videos!
-    extra_angles = [
-        f'site:tiktok.com {query} review mẫu mới video',
-        f'site:tiktok.com {query} phối đồ outfit video',
-        f'site:tiktok.com {query} unbox haul video',
-        f'site:tiktok.com {query} xuhuong shop video',
-        f'site:tiktok.com {query} feedback siêu đẹp video',
+    # Compact, high-signal product queries (max 4 requests so cloud IPs don't get rate-limited or hang!)
+    angles = [
+        f'site:tiktok.com {query} review video',
         f'site:tiktok.com {query} xuhuong video',
-        f'site:tiktok.com {query} viral video',
-        f'site:tiktok.com {query} 2026 video',
-        f'site:tiktok.com {query} bán chạy video',
+        f'site:tiktok.com {query} mẫu mới shop video',
         f'site:tiktok.com {query} video',
     ]
     if excluded:
-        # When user searches the same topic again, shuffle fresh angles first so we immediately discover unseen videos!
-        random.shuffle(extra_angles)
+        extra = [
+            f'site:tiktok.com {query} phối đồ outfit video',
+            f'site:tiktok.com {query} unbox feedback video',
+            f'site:tiktok.com {query} 2026 bán chạy video',
+        ]
+        random.shuffle(extra)
+        angles = extra[:2] + angles[:2]
 
-    if trending_only:
-        attempts = [(q_expr, "google") for q_expr in extra_angles] + [
-            (f'site:tiktok.com "/video/" {query}', "google"),
-            (f'site:tiktok.com {query} video', "auto"),
-        ]
-    else:
-        attempts = [
-            (f'site:tiktok.com {query} review video', "google"),
-            (f'site:tiktok.com {query} phối đồ video', "google"),
-            (f'site:tiktok.com {query} video', "google"),
-            (f'site:tiktok.com "/video/" {query}', "google"),
-            (f'site:tiktok.com {query} video', "auto"),
-        ]
-        if excluded:
-            random.shuffle(attempts)
+    attempts = [(q_expr, "google") for q_expr in angles] + [
+        (f'site:tiktok.com {query} video', "duckduckgo"),
+        (f'site:tiktok.com {query} video', "bing"),
+    ]
 
     for sq, backend in attempts:
+        if time.monotonic() - started > 16.0 and found:
+            break
+        if time.monotonic() - started > 22.0:
+            break
         try:
-            with DDGS() as ddgs:
+            with DDGS(timeout=8) as ddgs:
                 items = list(
                     ddgs.text(
                         sq,
                         region="vn-vi",
-                        max_results=max(limit * 2, 16),
+                        max_results=max(limit * 2, 14),
                         backend=backend,
                     )
                 )
@@ -102,29 +103,42 @@ def _search_tiktok_urls_via_web(
 
 
 def _compute_relevance(text: str, query: str) -> float:
-    """Compute keyword overlap score (0.0 - 1.0) so on-topic product videos rank above random viral memes."""
-    norm_text = (text or "").lower()
-    tokens = [t for t in re.split(r"\s+", (query or "").lower().strip()) if len(t) >= 2]
+    """Compute accent-insensitive keyword & hashtag overlap (0.0 - 1.0) so product videos beat off-topic memes."""
+    norm_text = _strip_accents(text)
+    compact_text = re.sub(r"[^a-z0-9]+", "", norm_text)
+    norm_q = _strip_accents(query).strip()
+    tokens = [t for t in re.split(r"\s+", norm_q) if len(t) >= 2]
     if not tokens:
         return 1.0
     hits = sum(1 for t in tokens if t in norm_text)
+    # Also boost joined hashtag form (e.g. #aonguc, #quanaomuadong, #quanaotreem)
+    joined_q = "".join(tokens)
+    if len(joined_q) >= 4 and joined_q in compact_text:
+        return 1.0
     return hits / len(tokens)
 
 
 def _probe_tiktok_viral_meta(item: Dict[str, str], query: str = "") -> Optional[Dict[str, Any]]:
-    """Fast metadata-only lookup (download=False) to get views, likes, comments, duration & relevance."""
+    """Fast metadata-only lookup (download=False): skips TikTok Photo Slideshows & scores relevance+views."""
     url = item["url"]
     opts = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "socket_timeout": 12,
+        "socket_timeout": 10,
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
         if not info:
             return None
+
+        # Pre-filter out TikTok Photo Mode / Slideshows (audio-only .mp3, no video stream)!
+        formats = info.get("formats") or []
+        has_video_stream = any(f.get("vcodec") and f.get("vcodec") != "none" for f in formats)
+        if (info.get("ext") or "").lower() in {"mp3", "m4a", "aac", "ogg", "wav"} or (formats and not has_video_stream):
+            return None
+
         views = int(info.get("view_count") or 0)
         likes = int(info.get("like_count") or 0)
         comments = int(info.get("comment_count") or 0)
@@ -134,14 +148,14 @@ def _probe_tiktok_viral_meta(item: Dict[str, str], query: str = "") -> Optional[
         desc = info.get("description") or item.get("snippet", "")
         combined_text = f"{title} {desc} {item.get('title', '')}"
         relevance = _compute_relevance(combined_text, query)
-        # Penalize CapCut template / non-product memes when hunting product videos
         low_title = title.lower()
-        meme_penalty = 0.25 if ("#capcut" in low_title and relevance < 0.4) else 1.0
+        meme_penalty = 0.15 if ("#capcut" in low_title and relevance < 0.5) else 1.0
 
-        # Composite viral + relevance score: on-topic viral videos always rise to the top!
         engagement_bonus = (likes * 4) + (comments * 20) + (reposts * 30)
         raw_viral = max(views + engagement_bonus, 500)
-        viral_score = raw_viral * (0.35 + 1.65 * relevance) * meme_penalty
+        # Strictly demote completely off-topic videos (relevance == 0) below on-topic product videos!
+        rel_weight = (0.01 if relevance < 0.3 else (0.6 + 1.4 * relevance))
+        viral_score = raw_viral * rel_weight * meme_penalty
 
         vid_id = re.search(r'/video/(\d+)', url)
         return {
@@ -222,8 +236,11 @@ def search_videos(
             if not dur_ok:
                 dur_ok = [r for r in enriched if r.get("duration") is None or (4 <= float(r["duration"]) <= max_duration)] or enriched
 
-            # Sort by viral score / views descending
-            dur_ok.sort(key=lambda x: (x.get("viral_score", 0), x.get("view_count", 0)), reverse=True)
+            # Strictly prioritize on-topic videos (relevance >= 0.3) above off-topic viral memes!
+            dur_ok.sort(
+                key=lambda x: (1 if x.get("relevance", 0) >= 0.3 else 0, x.get("viral_score", 0), x.get("view_count", 0)),
+                reverse=True,
+            )
 
             # Apply min_views filter if requested
             if min_views > 0:
@@ -392,11 +409,16 @@ def download_video(
         "merge_output_format": "mp4",
         "outtmpl": outtmpl,
         "ffmpeg_location": ffmpeg_path,
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["android_vr", "ios", "mweb", "web"],
+            }
+        },
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "max_filesize": 120 * 1024 * 1024,  # 120 MB safety cap
-        "socket_timeout": 30,
+        "socket_timeout": 25,
         "retries": 2,
     }
 

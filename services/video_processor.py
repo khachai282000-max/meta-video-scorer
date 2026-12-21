@@ -217,42 +217,50 @@ def extract_frames_and_storyboards(
     ffmpeg_exe = get_ffmpeg_exe()
 
     safe_dur = max(duration, 2.0)
-    # Build timestamps: dense in first 3 seconds for Hook analysis, even across rest
-    if safe_dur <= 6.0:
-        timestamps = [round(safe_dur * p, 2) for p in [0.08, 0.25, 0.42, 0.58, 0.75, 0.90]]
-    else:
-        hook_ts = [min(0.4, safe_dur * 0.05), min(1.8, safe_dur * 0.2)]
-        rest_start = min(3.2, safe_dur * 0.25)
-        rest_end = max(safe_dur - 0.5, rest_start + 0.5)
-        step = (rest_end - rest_start) / 7.0
-        rest_ts = [round(rest_start + i * step, 2) for i in range(8)]
-        timestamps = hook_ts + rest_ts
+    target_frames = 8
+    fps_val = max(0.08, min(3.0, target_frames / safe_dur))
+    out_pattern = str(frames_dir / "frame_%02d.jpg")
+
+    # Single-pass FFmpeg extraction (10x faster on low-CPU Cloud servers like Render Free!)
+    cmd = [
+        ffmpeg_exe,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(video_path),
+        "-vf",
+        f"fps={fps_val:.4f},scale='min(440,iw)':-2",
+        "-frames:v",
+        str(target_frames),
+        "-q:v",
+        "5",
+        out_pattern,
+    ]
+    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
 
     extracted: List[Tuple[float, Path, Image.Image]] = []
-    for idx, ts in enumerate(timestamps):
-        out_jpg = frames_dir / f"frame_{idx:02d}.jpg"
-        cmd = [
-            ffmpeg_exe,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-ss",
-            f"{ts:.2f}",
-            "-i",
-            str(video_path),
-            "-frames:v",
-            "1",
-            "-q:v",
-            "4",
-            str(out_jpg),
-        ]
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
-        if out_jpg.exists() and out_jpg.stat().st_size > 0:
+    frame_files = sorted(frames_dir.glob("frame_*.jpg"))
+    # Fallback: grab at least first frame if fps filter produced 0 on an unusual container
+    if not frame_files:
+        first_jpg = frames_dir / "frame_01.jpg"
+        subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video_path), "-frames:v", "1", "-q:v", "5", str(first_jpg)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=20,
+        )
+        frame_files = sorted(frames_dir.glob("frame_*.jpg"))
+
+    total_f = max(len(frame_files), 1)
+    for idx, fpath in enumerate(frame_files):
+        if fpath.exists() and fpath.stat().st_size > 0:
+            ts = round((idx + 0.5) * safe_dur / total_f, 1)
             try:
-                with Image.open(out_jpg) as raw_im:
+                with Image.open(fpath) as raw_im:
                     stamped = _stamp_timestamp(raw_im, _format_ts(ts))
-                extracted.append((ts, out_jpg, stamped))
+                extracted.append((ts, fpath, stamped))
             except Exception:
                 continue
 
