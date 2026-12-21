@@ -66,34 +66,42 @@ def _search_tiktok_via_serper(
     excluded: Set[str],
     seen: Set[str],
 ) -> List[Dict[str, str]]:
-    """Ultra-fast (0.3s) Google Search API via Serper.dev — never blocked on Render Cloud IPs!"""
+    """Ultra-fast (0.3s) Google Search + Google Videos API via Serper.dev (never pass num>10 on site: queries!)."""
     if not api_key:
         return []
     found: List[Dict[str, str]] = []
-    queries = [
-        (f'site:tiktok.com "/video/" {query}', 1),
-        (f'site:tiktok.com "/video/" {query} review xuhuong', 1),
-    ]
+    # Mix Google Web Search (site:tiktok.com) + Google Videos (/videos) across pages for 15-25 exact TikTok videos!
+    # IMPORTANT: Do NOT send `num: 20` with `site:` queries — Serper rejects it with HTTP 400!
     if excluded:
-        # On repeat searches, also query page 2 & fresh shopping/outfit angles
-        queries = [
-            (f'site:tiktok.com "/video/" {query}', 2),
-            (f'site:tiktok.com "/video/" {query} mẫu mới review', 1),
-            (f'site:tiktok.com "/video/" {query} phối đồ', 1),
+        # On repeat searches, prioritize fresh pages & review/product angles so we always find NEW TikTok videos
+        requests_plan = [
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} review", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/videos", {"q": f"{query} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 3}),
+            ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/search", {"q": f"{query} tiktok.com", "gl": "vn", "hl": "vi", "page": 1}),
         ]
+    else:
+        requests_plan = [
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/videos", {"q": f"{query} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"{query} tiktok.com", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} review", "gl": "vn", "hl": "vi", "page": 1}),
+        ]
+
     headers = {"X-API-KEY": api_key.strip(), "Content-Type": "application/json"}
     with httpx.Client(timeout=12.0) as client:
-        for q_str, page_num in queries:
+        for endpoint, payload in requests_plan:
             try:
-                resp = client.post(
-                    "https://google.serper.dev/search",
-                    headers=headers,
-                    json={"q": q_str, "gl": "vn", "hl": "vi", "num": 20, "page": page_num},
-                )
+                resp = client.post(endpoint, headers=headers, json=payload)
                 if resp.status_code != 200:
                     continue
-                organic = resp.json().get("organic") or []
-                batch = _extract_tiktok_links_from_items(organic, query, excluded, seen, limit - len(found))
+                body = resp.json()
+                raw_items = body.get("videos") or body.get("organic") or []
+                batch = _extract_tiktok_links_from_items(raw_items, query, excluded, seen, limit - len(found))
                 found.extend(batch)
                 if len(found) >= limit:
                     break
@@ -109,14 +117,13 @@ def _search_tiktok_via_tavily(
     excluded: Set[str],
     seen: Set[str],
 ) -> List[Dict[str, str]]:
-    """Monthly-renewing free search API via Tavily (1,000 free/month forever) — cloud-IP safe!"""
+    """Monthly-renewing free search API via Tavily (1,000 free/month forever) — strictly filtered for relevance!"""
     if not api_key:
         return []
     found: List[Dict[str, str]] = []
-    q_variants = [f"{query} video tiktok", f"{query} review mẫu mới tiktok"]
+    q_variants = [f'"{query}" tiktok video', f"{query} review mẫu mới tiktok"]
     if excluded:
         random.shuffle(q_variants)
-        q_variants.append(f"{query} phối đồ xuhuong tiktok")
 
     with httpx.Client(timeout=15.0) as client:
         for q_str in q_variants[:2]:
@@ -135,7 +142,9 @@ def _search_tiktok_via_tavily(
                     continue
                 items = resp.json().get("results") or []
                 batch = _extract_tiktok_links_from_items(items, query, excluded, seen, limit - len(found))
-                found.extend(batch)
+                # Keep only items whose title/snippet actually relates to the query (drop random film/meme videos!)
+                on_topic = [b for b in batch if _compute_relevance(f"{b['title']} {b['snippet']}", query) >= 0.34]
+                found.extend(on_topic)
                 if len(found) >= limit:
                     break
             except Exception:
@@ -350,13 +359,16 @@ def search_videos(
                     if res:
                         enriched.append(res)
 
-            # Filter duration & strictly drop irrelevant #capcut templates before spending any AI tokens
+            # Filter duration, drop #capcut templates, AND drop off-topic videos when we have on-topic matches!
             dur_ok = [
                 r for r in enriched
                 if (r.get("duration") is None or (4 <= float(r["duration"]) <= max_duration))
                 and not ("#capcut" in (r.get("title") or "").lower() and r.get("relevance", 0) < 0.5)
             ]
-            if not dur_ok:
+            on_topic_only = [r for r in dur_ok if r.get("relevance", 0) >= 0.34]
+            if on_topic_only:
+                dur_ok = on_topic_only
+            elif not dur_ok:
                 dur_ok = [r for r in enriched if r.get("duration") is None or (4 <= float(r["duration"]) <= max_duration)] or enriched
 
             # Strictly prioritize on-topic videos (relevance >= 0.3) above off-topic viral memes!
