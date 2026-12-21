@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meta AI Video Finder &amp; Scorer — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="bg-glow bg-glow-1"></div>
+  <div class="bg-glow bg-glow-2"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-logo">∞</div>
+        <div>
+          <div class="brand-title">Meta AI Video Scorer</div>
+          <div class="brand-sub">Tự động tìm kiếm &amp; chấm điểm chuẩn Meta Reels / Ads bằng Llama 4</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="apiStatusBtn" class="status-pill status-warn" onclick="openSettingsModal()">
+          <span class="dot"></span>
+          <span id="apiStatusText">Đang kiểm tra API...</span>
+        </button>
+        <button class="btn btn-ghost" onclick="openHistoryModal()">📜 Lịch sử</button>
+        <button class="btn btn-outline" onclick="openSettingsModal()">⚙️ Cài đặt Meta AI</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- API Banner if no key configured -->
+    <div id="noKeyBanner" class="alert-banner hidden">
+      <div>
+        <strong>⚡ Kích hoạt Meta AI (Llama 4) miễn phí trong 30 giây:</strong>
+        Hiện chưa có API Key nên hệ thống chỉ chấm được phần kỹ thuật (khung hình 9:16, độ nét, thời lượng).
+        Nhập API Key <strong>Groq miễn phí</strong> để Meta Llama 4 xem trực tiếp từng khung hình + lời thoại và chấm chuẩn vòng test Meta!
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="openSettingsModal()">Nhập API Key ngay</button>
+    </div>
+
+    <!-- Command Center -->
+    <section class="card command-card">
+      <div class="tabs">
+        <button class="tab active" data-tab="search" onclick="switchTab('search')">🔍 Tự động tìm &amp; chấm video</button>
+        <button class="tab" data-tab="links" onclick="switchTab('links')">🔗 Dán link video (TikTok / YT / FB)</button>
+        <button class="tab" data-tab="upload" onclick="switchTab('upload')">📤 Tải video từ máy lên</button>
+        <button class="tab" data-tab="content" onclick="switchTab('content')">✍️ Làm Content đăng Meta</button>
+      </div>
+
+      <!-- TAB 1: AUTO SEARCH -->
+      <div id="tab-search" class="tab-panel active">
+        <div class="search-bar-row">
+          <input
+            id="searchQuery"
+            type="text"
+            class="input input-lg"
+            placeholder="Nhập lệnh tìm video, VD: quần áo mùa đông, quần áo trẻ em, áo khoác phao..."
+            onkeydown="if(event.key==='Enter') startSearchJob()"
+          />
+          <button id="btnStartSearch" class="btn btn-primary btn-lg" onclick="startSearchJob()">
+            🚀 Tìm &amp; Chấm bằng Meta AI
+          </button>
+        </div>
+
+        <div class="presets-row">
+          <span class="presets-label">Bấm chọn nhanh:</span>
+          <button class="chip" onclick="quickRun('quần áo mùa đông')">🧥 Quần áo mùa đông</button>
+          <button class="chip" onclick="quickRun('quần áo trẻ em')">👶 Quần áo trẻ em</button>
+          <button class="chip" onclick="quickRun('áo khoác nữ thời trang')">🧥 Áo khoác nữ</button>
+          <button class="chip" onclick="quickRun('set đồ thu đông cho bé')">🧸 Set đồ thu đông cho bé</button>
+          <button class="chip" onclick="quickRun('thời trang công sở nữ')">👗 Thời trang nữ</button>
+          <button class="chip" onclick="quickRun('gia dụng thông minh')">🏠 Gia dụng thông minh</button>
+        </div>
+
+        <div class="options-grid">
+          <div class="field">
+            <label for="searchSource">Nguồn tìm video</label>
+            <select id="searchSource" class="input">
+              <option value="tiktok" selected>TikTok (Tìm &amp; tải video TikTok trực tiếp)</option>
+              <option value="youtube_shorts">YouTube Shorts (Video dọc 9:16)</option>
+              <option value="youtube_all">YouTube video ngắn (tổng hợp)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="searchHuntMode">Chế độ săn Đạt chuẩn</label>
+            <select id="searchHuntMode" class="input" onchange="onHuntModeChange()">
+              <option value="true" selected>🎯 Tìm cho bằng được video ĐẠT CHUẨN</option>
+              <option value="false">📋 Chấm đúng số lượng cố định</option>
+            </select>
+          </div>
+          <div class="field">
+            <label id="searchCountLabel" for="searchCount">Mục tiêu video ĐẠT CHUẨN</label>
+            <select id="searchCount" class="input">
+              <option value="1" selected>Tìm bằng được 1 video ĐẠT (Tiết kiệm token)</option>
+              <option value="2">Tìm bằng được 2 video ĐẠT</option>
+              <option value="3">Tìm bằng được 3 video ĐẠT</option>
+              <option value="5">5 video</option>
+            </select>
+          </div>
+          <div id="maxScanWrap" class="field">
+            <label for="searchMaxScan">Giới hạn quét tối đa (bảo vệ token)</label>
+            <select id="searchMaxScan" class="input">
+              <option value="5">Quét tối đa 5 ứng viên</option>
+              <option value="8" selected>Quét tối đa 8 ứng viên (Khuyên dùng)</option>
+              <option value="12">Quét tối đa 12 ứng viên (Săn kỹ)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="searchTrending">Lọc Xu hướng</label>
+            <select id="searchTrending" class="input">
+              <option value="true" selected>🔥 Ưu tiên video Lên Xu Hướng (Nhiều view)</option>
+              <option value="false">⚡ Tìm nhanh mặc định</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="searchMinViews">Lượt xem tối thiểu</label>
+            <select id="searchMinViews" class="input">
+              <option value="0" selected>Tự xếp từ view cao nhất xuống</option>
+              <option value="10000">Từ 10K+ view trở lên</option>
+              <option value="50000">Từ 50K+ view trở lên (Xu hướng)</option>
+              <option value="100000">Từ 100K+ view trở lên (Viral mạnh)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="searchGoal">Mục tiêu chấm chuẩn Meta</label>
+            <select id="searchGoal" class="input">
+              <option value="both" selected>Cả 2: Vòng test Reels + Chạy Meta Ads</option>
+              <option value="reels">Organic Reels (Lên xu hướng tự nhiên)</option>
+              <option value="ads">Chạy Meta Ads bán hàng (Chuyển đổi &amp; Chính sách)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="searchMaxDur">Thời lượng tối đa</label>
+            <select id="searchMaxDur" class="input">
+              <option value="65" selected>Dưới 60 giây (Chuẩn Reels)</option>
+              <option value="95">Dưới 90 giây</option>
+              <option value="180">Dưới 3 phút</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: DIRECT LINKS -->
+      <div id="tab-links" class="tab-panel">
+        <div class="field">
+          <label for="directLinksInput">Dán 1 hoặc nhiều link video (mỗi dòng 1 link TikTok, YouTube Shorts, Facebook Reels, Instagram...)</label>
+          <textarea
+            id="directLinksInput"
+            class="input textarea"
+            rows="4"
+            placeholder="https://www.tiktok.com/@.../video/...&#10;https://youtube.com/shorts/..."
+          ></textarea>
+        </div>
+        <div class="options-grid mt-12">
+          <div class="field">
+            <label for="linksTopic">Chủ đề / Sản phẩm (tùy chọn)</label>
+            <input id="linksTopic" type="text" class="input" placeholder="VD: quần áo trẻ em mùa đông" />
+          </div>
+          <div class="field">
+            <label for="linksGoal">Mục tiêu chấm</label>
+            <select id="linksGoal" class="input">
+              <option value="both" selected>Cả 2: Vòng test Reels + Chạy Meta Ads</option>
+              <option value="reels">Organic Reels</option>
+              <option value="ads">Chạy Meta Ads bán hàng</option>
+            </select>
+          </div>
+        </div>
+        <div class="mt-12">
+          <button id="btnStartLinks" class="btn btn-primary" onclick="startLinksJob()">🚀 Tải &amp; Chấm danh sách link</button>
+        </div>
+      </div>
+
+      <!-- TAB 3: LOCAL UPLOAD -->
+      <div id="tab-upload" class="tab-panel">
+        <div class="upload-zone" id="uploadZone" onclick="document.getElementById('uploadFileInput').click()">
+          <input id="uploadFileInput" type="file" accept=".mp4,.mov,.webm,.mkv,.m4v,.avi" hidden onchange="handleFileSelect(this)" />
+          <div class="upload-icon">🎬</div>
+          <div id="uploadFileName" class="upload-title">Bấm để chọn file video gốc từ máy (.mp4, .mov, .webm)</div>
+          <div class="upload-sub">Hoặc kéo thả video của bạn vào khung này để Meta AI chấm trước khi đăng / chạy Ads</div>
+        </div>
+        <div class="options-grid mt-12">
+          <div class="field">
+            <label for="uploadTopic">Sản phẩm / Chủ đề</label>
+            <input id="uploadTopic" type="text" class="input" placeholder="VD: Áo phao trẻ em siêu nhẹ" />
+          </div>
+          <div class="field">
+            <label for="uploadGoal">Mục tiêu chấm</label>
+            <select id="uploadGoal" class="input">
+              <option value="both" selected>Cả 2: Vòng test Reels + Chạy Meta Ads</option>
+              <option value="reels">Organic Reels</option>
+              <option value="ads">Chạy Meta Ads bán hàng</option>
+            </select>
+          </div>
+        </div>
+        <div class="field mt-12">
+          <label for="uploadCaption">Caption dự định đăng (tùy chọn — Meta AI sẽ chấm cả caption)</label>
+          <textarea id="uploadCaption" class="input textarea" rows="2" placeholder="Dán caption bạn dự định đăng lên Facebook/Instagram kèm video..."></textarea>
+        </div>
+        <div class="mt-12">
+          <button id="btnStartUpload" class="btn btn-primary" onclick="startUploadJob()">🚀 Gửi video vào Meta AI chấm điểm</button>
+        </div>
+      </div>
+
+      <!-- TAB 4: STANDALONE META CONTENT STUDIO -->
+      <div id="tab-content" class="tab-panel">
+        <div class="options-grid" style="margin-top:0;">
+          <div class="field">
+            <label for="csTopic">Sản phẩm / Chủ đề cần viết bài *</label>
+            <input id="csTopic" type="text" class="input" placeholder="VD: Áo phao trẻ em siêu nhẹ giữ ấm mùa đông" />
+          </div>
+          <div class="field">
+            <label for="csPrice">Giá bán / Chương trình ưu đãi (tùy chọn)</label>
+            <input id="csPrice" type="text" class="input" placeholder="VD: Chỉ 159K/áo — Freeship từ 2 cái" />
+          </div>
+          <div class="field">
+            <label for="csStyle">Phong cách viết Content</label>
+            <select id="csStyle" class="input">
+              <option value="ads_convert" selected>🔥 Chạy Meta Ads chốt đơn (Inbox / Comment)</option>
+              <option value="reels_viral">🎬 Đăng Facebook Reels lên xu hướng (Kéo tương tác)</option>
+              <option value="story_review">💬 Giọng chia sẻ / Review chân thật</option>
+              <option value="short_trend">⚡ Ngắn gọn 3-4 dòng bắt trend</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="csCta">Lời kêu gọi hành động (CTA)</label>
+            <input id="csCta" type="text" class="input" placeholder="VD: Comment cân nặng bé để shop gửi bảng size" />
+          </div>
+        </div>
+        <div class="field mt-12">
+          <label for="csNotes">Mô tả thêm về sản phẩm / nội dung video (tùy chọn)</label>
+          <textarea id="csNotes" class="input textarea" rows="2" placeholder="VD: Chất nỉ bông dày dặn, không xù lông, đủ size 10–35kg cho bé trai bé gái..."></textarea>
+        </div>
+        <div class="mt-12" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button id="btnStandaloneContent" class="btn btn-primary" onclick="generateStandaloneContent()">✨ Tạo trọn bộ Content đăng Meta ngay</button>
+          <span class="muted" style="font-size:12.5px;">Tự động xuất: Bài đăng Reels · Bài chạy Meta Ads · 3 câu Hook 3s · Bình luận ghim · Kiểm tra sạch từ cấm Ads</span>
+        </div>
+        <div id="standaloneContentResult" class="mt-12 hidden"></div>
+      </div>
+    </section>
+
+    <!-- Live Job Progress -->
+    <section id="progressCard" class="card progress-card hidden">
+      <div class="progress-header">
+        <div class="progress-title-wrap">
+          <span id="progressSpinner" class="spinner"></span>
+          <div>
+            <div id="progressTitle" class="progress-title">Đang tìm kiếm &amp; chấm điểm...</div>
+            <div id="progressStep" class="progress-step">Khởi tạo...</div>
+          </div>
+        </div>
+        <div id="progressCounter" class="progress-counter">0 / 0 video</div>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill" style="width: 5%"></div>
+      </div>
+      <details class="log-details">
+        <summary>Xem nhật ký xử lý chi tiết</summary>
+        <pre id="progressLogs" class="log-box"></pre>
+      </details>
+    </section>
+
+    <!-- Results Section -->
+    <section id="resultsSection" class="results-section hidden">
+      <div class="results-toolbar">
+        <div>
+          <h2 id="resultsHeading" class="section-title">Bảng xếp hạng video đạt chuẩn Meta</h2>
+          <p id="resultsSub" class="section-sub">Tự động sắp xếp từ điểm cao nhất đến thấp nhất</p>
+        </div>
+        <div class="filter-pills">
+          <button class="filter-pill active" data-filter="ALL" onclick="setFilter('ALL')">Tất cả (<span id="cntAll">0</span>)</button>
+          <button class="filter-pill pill-pass" data-filter="ĐẠT CHUẨN" onclick="setFilter('ĐẠT CHUẨN')">✅ Đạt chuẩn (<span id="cntPass">0</span>)</button>
+          <button class="filter-pill pill-warn" data-filter="CẦN CHỈNH SỬA" onclick="setFilter('CẦN CHỈNH SỬA')">⚠️ Cần sửa (<span id="cntWarn">0</span>)</button>
+          <button class="filter-pill pill-fail" data-filter="KHÔNG ĐẠT" onclick="setFilter('KHÔNG ĐẠT')">❌ Không đạt (<span id="cntFail">0</span>)</button>
+        </div>
+      </div>
+
+      <div id="resultsList" class="results-list"></div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal hidden" onclick="if(event.target===this) closeSettingsModal()">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>⚙️ Cài đặt Meta AI (Llama 4 Vision)</h3>
+        <button class="icon-close" onclick="closeSettingsModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="guideGithubMeta" class="guide-box">
+          <strong>∞ Cách bật ĐÚNG Meta AI (Llama 4 Maverick/Scout) MIỄN PHÍ qua GitHub Models (30 giây):</strong>
+          <ol>
+            <li>Mở <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a> (đăng nhập GitHub).</li>
+            <li>Đặt tên token (VD: <code>meta-ai</code>) → phần <strong>Account permissions</strong> chọn <strong>Models: Read-only</strong> → bấm <strong>Generate token</strong> và copy chuỗi <code>github_pat_...</code>.</li>
+            <li>Dán vào ô API Key bên dưới → bấm <strong>Lưu cài đặt</strong>. Hệ thống sẽ dùng **đúng Meta AI Llama 4** để chấm video + viết Content (tự kết hợp key Groq cũ để bóc lời thoại Whisper)!</li>
+          </ol>
+        </div>
+
+        <div id="guideNvidiaMeta" class="guide-box hidden">
+          <strong>∞ Cách bật ĐÚNG Meta AI (Llama 4 Maverick/Scout) qua NVIDIA NIM (Miễn phí dùng thử):</strong>
+          <ol>
+            <li>Mở <a href="https://build.nvidia.com/meta/llama-4-maverick-17b-128e-instruct" target="_blank" rel="noopener">build.nvidia.com (Meta Llama 4 Maverick)</a> và đăng nhập.</li>
+            <li>Bấm <strong>Get API Key</strong> → Copy chuỗi <code>nvapi-...</code>.</li>
+            <li>Dán vào ô API Key bên dưới → bấm <strong>Lưu cài đặt</strong>.</li>
+          </ol>
+        </div>
+
+        <div id="guideGemini" class="guide-box hidden">
+          <strong>✨ Cách lấy API Key Google Gemini MIỄN PHÍ (Xem trực tiếp video gốc .mp4 cả hình &amp; tiếng):</strong>
+          <ol>
+            <li>Mở <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener">aistudio.google.com/api-keys</a> và đăng nhập Google.</li>
+            <li>Bấm <strong>Create API key</strong> → Copy chuỗi key.</li>
+            <li>Dán vào ô API Key bên dưới và bấm <strong>Lưu cài đặt</strong>.</li>
+          </ol>
+        </div>
+
+        <div id="guideGroq" class="guide-box hidden">
+          <strong>⚡ Cách lấy API Key Groq MIỄN PHÍ (Đã tối ưu giảm 50% token/video):</strong>
+          <ol>
+            <li>Mở <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> và đăng nhập Google.</li>
+            <li>Bấm <strong>Create API Key</strong> → Copy chuỗi <code>gsk_...</code>.</li>
+            <li>Dán vào ô API Key bên dưới và bấm <strong>Lưu cài đặt</strong>.</li>
+          </ol>
+        </div>
+
+        <div class="field mt-12">
+          <label for="cfgProvider">Nhà cung cấp AI chấm điểm &amp; viết Content</label>
+          <select id="cfgProvider" class="input" onchange="onProviderChange()">
+            <option value="github_meta">∞ Meta AI (Llama 4 Maverick/Scout) qua GitHub Models — Miễn phí</option>
+            <option value="nvidia_meta">∞ Meta AI (Llama 4 Maverick/Scout) qua NVIDIA NIM — Miễn phí dùng thử</option>
+            <option value="gemini">✨ Google Gemini (Miễn phí — Xem trực tiếp video gốc .mp4 cả hình &amp; tiếng)</option>
+            <option value="groq">⚡ Groq Vision AI + Whisper (Miễn phí &amp; Siêu nhanh — Đã tối ưu 50% token)</option>
+            <option value="meta">∞ Meta Llama API chính chủ (api.llama.com)</option>
+            <option value="openrouter">∞ Meta AI (Llama 4) qua OpenRouter</option>
+            <option value="custom">Custom OpenAI-compatible Endpoint</option>
+          </select>
+        </div>
+
+        <div class="field mt-12">
+          <label for="cfgApiKey">API Key <span id="cfgKeyHint" class="muted"></span></label>
+          <input id="cfgApiKey" type="password" class="input" placeholder="Dán API Key (GitHub: github_pat_... · NVIDIA: nvapi-... · Gemini · Groq)" />
+        </div>
+
+        <div class="field mt-12">
+          <label for="cfgModelId">Model AI</label>
+          <input id="cfgModelId" type="text" class="input" placeholder="meta/Llama-4-Maverick-17B-128E-Instruct-FP8" />
+          <div class="hint-text">
+            Meta AI (GitHub): <code>meta/Llama-4-Maverick-17B-128E-Instruct-FP8</code> hoặc <code>meta/Llama-4-Scout-17B-16E-Instruct</code> · NVIDIA: <code>meta/llama-4-maverick-17b-128e-instruct</code>
+          </div>
+        </div>
+
+        <div id="customBaseUrlWrap" class="field mt-12 hidden">
+          <label for="cfgCustomBaseUrl">Custom Base URL</label>
+          <input id="cfgCustomBaseUrl" type="text" class="input" placeholder="https://.../v1" />
+        </div>
+
+        <label class="checkbox-row mt-12">
+          <input id="cfgEnableWhisper" type="checkbox" checked />
+          <span>Tự động tách lời thoại video tiếng Việt bằng Whisper (Groq) để Meta AI chấm chính xác hơn</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeSettingsModal()">Đóng</button>
+        <button class="btn btn-primary" onclick="saveSettings()">💾 Lưu cài đặt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- History Modal -->
+  <div id="historyModal" class="modal hidden" onclick="if(event.target===this) closeHistoryModal()">
+    <div class="modal-box modal-lg">
+      <div class="modal-header">
+        <h3>📜 Lịch sử tìm &amp; chấm điểm video</h3>
+        <button class="icon-close" onclick="closeHistoryModal()">✕</button>
+      </div>
+      <div id="historyList" class="modal-body history-list">
+        <div class="empty-state">Đang tải lịch sử...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightbox for frame preview -->
+  <div id="lightbox" class="modal hidden" onclick="this.classList.add('hidden')">
+    <img id="lightboxImg" class="lightbox-img" src="" alt="Khung hình video" />
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

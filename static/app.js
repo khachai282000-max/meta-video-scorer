@@ -1,0 +1,794 @@
+let currentJobId = null;
+let pollTimer = null;
+let currentResults = [];
+let currentFilter = 'ALL';
+let currentJobMeta = null;
+let settingsCache = null;
+let selectedUploadFile = null;
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function switchTab(tabName) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
+}
+
+function quickRun(keyword) {
+  document.getElementById('searchQuery').value = keyword;
+  startSearchJob();
+}
+
+async function loadSettings() {
+  try {
+    const res = await fetch('/api/settings');
+    const data = await res.json();
+    settingsCache = data;
+    const statusBtn = document.getElementById('apiStatusBtn');
+    const statusText = document.getElementById('apiStatusText');
+    const banner = document.getElementById('noKeyBanner');
+
+    if (data.has_api_key) {
+      statusBtn.className = 'status-pill status-ok';
+      statusText.textContent = `Meta AI (${data.provider.toUpperCase()}) đã sẵn sàng`;
+      banner.classList.add('hidden');
+    } else {
+      statusBtn.className = 'status-pill status-warn';
+      statusText.textContent = 'Chưa có API Key (Bấm cài đặt)';
+      banner.classList.remove('hidden');
+    }
+
+    document.getElementById('cfgProvider').value = data.provider || 'groq';
+    document.getElementById('cfgModelId').value = data.model_id || '';
+    document.getElementById('cfgCustomBaseUrl').value = data.custom_base_url || '';
+    document.getElementById('cfgEnableWhisper').checked = data.enable_whisper !== false;
+    document.getElementById('cfgKeyHint').textContent = data.has_api_key
+      ? `(Đang lưu: ${data.api_key_masked} — để trống nếu giữ nguyên)`
+      : '(Chưa nhập)';
+    onProviderChange(false);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function onProviderChange(updateModelDefault = true) {
+  const prov = document.getElementById('cfgProvider').value;
+  document.getElementById('customBaseUrlWrap').classList.toggle('hidden', prov !== 'custom');
+  document.getElementById('guideGithubMeta')?.classList.toggle('hidden', prov !== 'github_meta');
+  document.getElementById('guideNvidiaMeta')?.classList.toggle('hidden', prov !== 'nvidia_meta');
+  document.getElementById('guideGemini')?.classList.toggle('hidden', prov !== 'gemini');
+  document.getElementById('guideGroq')?.classList.toggle('hidden', ['github_meta', 'nvidia_meta', 'gemini'].includes(prov));
+  if (updateModelDefault && settingsCache?.presets?.[prov]) {
+    document.getElementById('cfgModelId').value = settingsCache.presets[prov].default_model || '';
+  }
+  const savedMap = settingsCache?.saved_providers || {};
+  const masked = savedMap[prov];
+  document.getElementById('cfgKeyHint').textContent = masked
+    ? `(Đã lưu sẵn key: ${masked} — để trống nếu giữ nguyên)`
+    : '(Chưa nhập key cho nhà cung cấp này)';
+}
+
+function openSettingsModal() {
+  document.getElementById('cfgApiKey').value = '';
+  loadSettings();
+  document.getElementById('settingsModal').classList.remove('hidden');
+}
+
+function closeSettingsModal() {
+  document.getElementById('settingsModal').classList.add('hidden');
+}
+
+async function saveSettings() {
+  const payload = {
+    provider: document.getElementById('cfgProvider').value,
+    api_key: document.getElementById('cfgApiKey').value.trim(),
+    model_id: document.getElementById('cfgModelId').value.trim(),
+    custom_base_url: document.getElementById('cfgCustomBaseUrl').value.trim(),
+    enable_whisper: document.getElementById('cfgEnableWhisper').checked,
+  };
+  const res = await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.ok) {
+    await loadSettings();
+    closeSettingsModal();
+    showToast('✅ Đã lưu cài đặt Meta AI!');
+  } else {
+    showToast('❌ Không lưu được cài đặt.');
+  }
+}
+
+function handleFileSelect(input) {
+  if (input.files && input.files[0]) {
+    selectedUploadFile = input.files[0];
+    document.getElementById('uploadFileName').textContent = `Đã chọn: ${selectedUploadFile.name} (${(selectedUploadFile.size / 1024 / 1024).toFixed(1)} MB)`;
+  }
+}
+
+// Drag & drop support
+window.addEventListener('DOMContentLoaded', () => {
+  loadSettings();
+  const dz = document.getElementById('uploadZone');
+  if (dz) {
+    ['dragenter', 'dragover'].forEach(evt =>
+      dz.addEventListener(evt, e => { e.preventDefault(); dz.classList.add('dragover'); })
+    );
+    ['dragleave', 'drop'].forEach(evt =>
+      dz.addEventListener(evt, e => { e.preventDefault(); dz.classList.remove('dragover'); })
+    );
+    dz.addEventListener('drop', e => {
+      const f = e.dataTransfer?.files?.[0];
+      if (f) {
+        selectedUploadFile = f;
+        document.getElementById('uploadFileName').textContent = `Đã chọn: ${f.name} (${(f.size / 1024 / 1024).toFixed(1)} MB)`;
+      }
+    });
+  }
+});
+
+function onHuntModeChange() {
+  const isHunt = document.getElementById('searchHuntMode')?.value === 'true';
+  const wrap = document.getElementById('maxScanWrap');
+  const lbl = document.getElementById('searchCountLabel');
+  if (wrap) wrap.classList.toggle('hidden', !isHunt);
+  if (lbl) lbl.textContent = isHunt ? 'Mục tiêu video ĐẠT CHUẨN' : 'Số lượng video muốn chấm';
+}
+
+async function startSearchJob() {
+  const query = document.getElementById('searchQuery').value.trim();
+  if (!query) {
+    showToast('⚠️ Hãy nhập chủ đề cần tìm (VD: quần áo mùa đông)');
+    document.getElementById('searchQuery').focus();
+    return;
+  }
+  const huntUntilPass = document.getElementById('searchHuntMode').value === 'true';
+  const payload = {
+    query,
+    source: document.getElementById('searchSource').value,
+    count: parseInt(document.getElementById('searchCount').value, 10),
+    max_duration: parseInt(document.getElementById('searchMaxDur').value, 10),
+    trending_only: document.getElementById('searchTrending').value === 'true',
+    min_views: parseInt(document.getElementById('searchMinViews').value, 10) || 0,
+    hunt_until_pass: huntUntilPass,
+    max_scan: parseInt(document.getElementById('searchMaxScan').value, 10) || 8,
+    goal: document.getElementById('searchGoal').value,
+    direct_urls: [],
+  };
+  const label = huntUntilPass
+    ? `🎯 Đang săn bằng được ${payload.count} video ĐẠT CHUẨN: "${query}"`
+    : `Đang tìm & chấm video: "${query}"`;
+  await launchSearchApi(payload, label, huntUntilPass);
+}
+
+async function startLinksJob() {
+  const raw = document.getElementById('directLinksInput').value.trim();
+  const urls = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!urls.length) {
+    showToast('⚠️ Hãy dán ít nhất 1 đường link video.');
+    return;
+  }
+  const payload = {
+    query: document.getElementById('linksTopic').value.trim(),
+    source: 'direct',
+    count: urls.length,
+    max_duration: 300,
+    hunt_until_pass: false,
+    goal: document.getElementById('linksGoal').value,
+    direct_urls: urls,
+  };
+  await launchSearchApi(payload, `Đang tải & chấm ${urls.length} link video`, false);
+}
+
+async function launchSearchApi(payload, titleLabel, defaultOnlyPass = false) {
+  setBusy(true);
+  try {
+    const res = await fetch('/api/jobs/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Lỗi khởi tạo tác vụ');
+    beginPolling(data.job_id, titleLabel, defaultOnlyPass);
+  } catch (err) {
+    setBusy(false);
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+async function startUploadJob() {
+  if (!selectedUploadFile) {
+    showToast('⚠️ Hãy chọn file video từ máy tính trước.');
+    return;
+  }
+  setBusy(true);
+  const fd = new FormData();
+  fd.append('file', selectedUploadFile);
+  fd.append('query', document.getElementById('uploadTopic').value.trim());
+  fd.append('goal', document.getElementById('uploadGoal').value);
+  fd.append('custom_caption', document.getElementById('uploadCaption').value.trim());
+
+  try {
+    const res = await fetch('/api/jobs/upload', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Lỗi tải video lên');
+    beginPolling(data.job_id, `Đang chấm video: "${selectedUploadFile.name}"`);
+  } catch (err) {
+    setBusy(false);
+    showToast(`❌ ${err.message}`);
+  }
+}
+
+function setBusy(busy) {
+  ['btnStartSearch', 'btnStartLinks', 'btnStartUpload'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = busy;
+  });
+}
+
+function beginPolling(jobId, titleLabel, defaultOnlyPass = false) {
+  currentJobId = jobId;
+  currentResults = [];
+  currentJobMeta = null;
+  // In Hunt-Until-Pass mode, ONLY display ĐẠT CHUẨN videos by default (hide rejected videos!)
+  currentFilter = defaultOnlyPass ? 'ĐẠT CHUẨN' : 'ALL';
+  document.querySelectorAll('.filter-pill').forEach(p => p.classList.toggle('active', p.dataset.filter === currentFilter));
+  clearInterval(pollTimer);
+
+  const card = document.getElementById('progressCard');
+  card.classList.remove('hidden');
+  document.getElementById('progressTitle').textContent = titleLabel;
+  document.getElementById('progressStep').textContent = 'Đang khởi chạy pipeline...';
+  document.getElementById('progressCounter').textContent = '0 / ? video';
+  document.getElementById('progressFill').style.width = '6%';
+  document.getElementById('progressLogs').textContent = '';
+  document.getElementById('progressSpinner').className = 'spinner';
+  document.getElementById('resultsSection').classList.add('hidden');
+
+  pollJob();
+  pollTimer = setInterval(pollJob, 1500);
+}
+
+async function pollJob() {
+  if (!currentJobId) return;
+  try {
+    const res = await fetch(`/api/jobs/${currentJobId}`);
+    if (!res.ok) return;
+    const job = await res.json();
+    renderJobState(job);
+
+    if (job.status === 'done' || job.status === 'failed') {
+      clearInterval(pollTimer);
+      setBusy(false);
+      if (job.status === 'done') {
+        showToast(`✅ Hoàn tất chấm ${job.results.length} video!`);
+      } else {
+        showToast(`❌ ${job.error || 'Tác vụ thất bại'}`);
+      }
+    }
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function renderJobState(job) {
+  const total = Math.max(job.total_videos || 1, 1);
+  const done = job.processed_videos || 0;
+  const passed = job.passed_videos || (job.results || []).filter(r => r.score?.verdict === 'ĐẠT CHUẨN').length;
+  const targetPass = job.target_pass || 0;
+  const pct = job.status === 'done'
+    ? 100
+    : (job.hunt_until_pass && targetPass > 0
+        ? Math.min(96, Math.max(8, Math.round(Math.max(passed / targetPass, done / total) * 100)))
+        : Math.min(96, Math.max(8, Math.round((done / total) * 100))));
+
+  document.getElementById('progressCounter').textContent = job.hunt_until_pass && targetPass > 0
+    ? `✅ ${passed}/${targetPass} ĐẠT · đã quét ${done}/${total}`
+    : `${done} / ${total} video`;
+  document.getElementById('progressFill').style.width = `${pct}%`;
+  document.getElementById('progressStep').textContent =
+    job.status === 'failed' ? `Lỗi: ${job.error}` : (job.current_step || 'Đang xử lý...');
+  document.getElementById('progressLogs').textContent = (job.logs || []).join('\n');
+
+  const sp = document.getElementById('progressSpinner');
+  if (job.status === 'done') sp.className = 'spinner done';
+  else if (job.status === 'failed') sp.className = 'spinner error';
+  else sp.className = 'spinner';
+
+  currentJobMeta = job;
+  if (job.results && job.results.length > 0) {
+    currentResults = job.results;
+    document.getElementById('resultsSection').classList.remove('hidden');
+    document.getElementById('resultsHeading').textContent = job.hunt_until_pass
+      ? `✅ Video ĐẠT CHUẨN Meta — "${job.query}"`
+      : `Kết quả chấm điểm Meta AI — "${job.query}"`;
+    document.getElementById('resultsSub').textContent = job.hunt_until_pass
+      ? 'Chỉ hiển thị video ĐẠT CHUẨN (các video bị loại được ẩn gọn ở bộ lọc bên phải)'
+      : 'Tự động sắp xếp từ điểm cao nhất đến thấp nhất';
+    updateCountsAndRender();
+  }
+}
+
+function setFilter(f) {
+  currentFilter = f;
+  document.querySelectorAll('.filter-pill').forEach(p => p.classList.toggle('active', p.dataset.filter === f));
+  renderResultsList();
+}
+
+function updateCountsAndRender() {
+  const cntPass = currentResults.filter(r => r.score.verdict === 'ĐẠT CHUẨN').length;
+  const cntWarn = currentResults.filter(r => r.score.verdict === 'CẦN CHỈNH SỬA').length;
+  const cntFail = currentResults.filter(r => r.score.verdict === 'KHÔNG ĐẠT').length;
+  document.getElementById('cntAll').textContent = currentResults.length;
+  document.getElementById('cntPass').textContent = cntPass;
+  document.getElementById('cntWarn').textContent = cntWarn;
+  document.getElementById('cntFail').textContent = cntFail;
+  renderResultsList();
+}
+
+function getTone(verdict) {
+  if (verdict === 'ĐẠT CHUẨN') return 'pass';
+  if (verdict === 'CẦN CHỈNH SỬA') return 'warn';
+  return 'fail';
+}
+
+function getAdsTone(ads) {
+  if (ads === 'NÊN CHẠY ADS') return 'pass';
+  if (ads === 'TEST NGÂN SÁCH NHỎ') return 'warn';
+  return 'fail';
+}
+
+function switchCardSubTab(uid, tabKey, btnEl) {
+  const card = document.getElementById(`card-${uid}`);
+  if (!card) return;
+  card.querySelectorAll('.sub-tab').forEach(b => b.classList.remove('active'));
+  card.querySelectorAll('.sub-panel').forEach(p => p.classList.remove('active'));
+  btnEl.classList.add('active');
+  const panel = card.querySelector(`.sub-panel[data-panel="${tabKey}"]`);
+  if (panel) panel.classList.add('active');
+}
+
+function copyText(text) {
+  navigator.clipboard.writeText(text).then(() => showToast('📋 Đã copy vào bộ nhớ tạm!'));
+}
+
+function openLightbox(url) {
+  document.getElementById('lightboxImg').src = url;
+  document.getElementById('lightbox').classList.remove('hidden');
+}
+
+function fmtCompact(n) {
+  if (!n && n !== 0) return '';
+  const v = Number(n);
+  if (v >= 1000000) return `${(v / 1000000).toFixed(1)}M`;
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+  return String(v);
+}
+
+function renderResultsList() {
+  const list = document.getElementById('resultsList');
+  const filtered = currentFilter === 'ALL'
+    ? currentResults
+    : currentResults.filter(r => r.score.verdict === currentFilter);
+
+  if (!filtered.length) {
+    if (currentFilter === 'ĐẠT CHUẨN') {
+      const isRunning = currentJobMeta && currentJobMeta.status === 'running';
+      const totalScanned = currentResults.length;
+      if (isRunning) {
+        list.innerHTML = `
+          <div class="card empty-state">
+            <div style="font-size:15px;font-weight:700;color:#93c5fd;">🎯 Đang tiếp tục săn video ĐẠT CHUẨN...</div>
+            <div style="margin-top:6px;">Đã loại tự động <strong>${totalScanned}</strong> video chưa đạt chuẩn (đang ẩn). Video đạt chuẩn sẽ hiện ngay tại đây khi tìm thấy!</div>
+          </div>`;
+      } else {
+        list.innerHTML = `
+          <div class="card empty-state">
+            <div style="font-size:16px;font-weight:700;color:#fca5a5;">❌ Chưa tìm thấy video nào ĐẠT CHUẨN Meta trong ${totalScanned} ứng viên vừa quét</div>
+            <div style="margin-top:8px;color:#94a3b8;">Các video chưa đạt (dính watermark, dưới 75 điểm hoặc lạc đề) đã được tự động ẩn đi để tránh làm nhiễu danh sách.</div>
+            <div style="margin-top:14px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" onclick="retryBroaderHunt()">🔄 Săn kỹ hơn (tối đa 12 ứng viên)</button>
+              <button class="btn btn-outline btn-sm" onclick="setFilter('ALL')">👁️ Xem lại ${totalScanned} video đã bị loại</button>
+            </div>
+          </div>`;
+      }
+      return;
+    }
+    list.innerHTML = `<div class="card empty-state">Không có video nào thuộc nhóm "${esc(currentFilter)}".</div>`;
+    return;
+  }
+
+  list.innerHTML = filtered.map((item, idx) => {
+    const sc = item.score;
+    const tech = item.tech_info || {};
+    const tone = getTone(sc.verdict);
+    const adsTone = getAdsTone(sc.ads_recommendation);
+    const vCount = Number(item.view_count || 0);
+    const viralBadge = vCount >= 200000
+      ? '<span class="badge badge-pass">🔥 SIÊU VIRAL</span>'
+      : (vCount >= 30000 ? '<span class="badge badge-info">🔥 LÊN XU HƯỚNG</span>' : '');
+    const statsParts = [];
+    if (item.view_count) statsParts.push(`👁️ ${fmtCompact(item.view_count)} view`);
+    if (item.like_count) statsParts.push(`❤️ ${fmtCompact(item.like_count)} tim`);
+    if (item.comment_count) statsParts.push(`💬 ${fmtCompact(item.comment_count)} cmt`);
+    const statsLine = statsParts.join(' · ');
+
+    const criteriaHtml = (sc.criteria_scores || []).map(c => {
+      const ratio = c.max_score ? Math.min(100, Math.round((c.score / c.max_score) * 100)) : 50;
+      const barColor = ratio >= 75 ? '#10b981' : (ratio >= 55 ? '#f59e0b' : '#ef4444');
+      return `
+        <div class="crit-item">
+          <div class="crit-head">
+            <span>${esc(c.name)}</span>
+            <span style="color:${barColor}">${esc(c.score)}/${esc(c.max_score)}</span>
+          </div>
+          <div class="crit-bar"><div class="crit-fill" style="width:${ratio}%;background:${barColor}"></div></div>
+          <div class="crit-comment">${esc(c.comment)}</div>
+        </div>
+      `;
+    }).join('');
+
+    const timelineHtml = (sc.timeline_notes || []).length
+      ? `<div class="timeline-list">${sc.timeline_notes.map(t => `
+          <div class="timeline-row">
+            <span class="ts-chip">${esc(t.timestamp)}</span>
+            <span>${esc(t.note)}</span>
+          </div>`).join('')}</div>`
+      : '';
+
+    const policyHtml = (sc.policy_risks || []).length
+      ? `<div class="note-box mt-12" style="border-color:rgba(239,68,68,0.45)">
+           <h4>🚨 Cảnh báo Chính sách Meta Ads</h4>
+           <ul>${sc.policy_risks.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+         </div>`
+      : '';
+
+    const framesHtml = (item.preview_frames || []).map(f => `
+      <div class="frame-thumb" onclick="openLightbox('${esc(f.url)}')">
+        <img src="${esc(f.url)}" loading="lazy" alt="Frame ${esc(f.timestamp)}" />
+        <span>${esc(f.timestamp)}</span>
+      </div>
+    `).join('');
+
+    const techChecksHtml = (tech.tech_checks || []).map(c =>
+      `<span class="tag tag-${c.status}" title="${esc(c.detail)}">${c.status === 'pass' ? '✓' : (c.status === 'warn' ? '!' : '✕')} ${esc(c.label)}</span>`
+    ).join('');
+
+    return `
+      <article class="video-card" id="card-${esc(item.uid)}">
+        <div class="video-col">
+          <div class="rank-badge">🏆 Hạng #${idx + 1} · ${esc(item.platform)} ${viralBadge}</div>
+          <div class="video-player-wrap">
+            <video controls preload="metadata" poster="${esc(item.thumbnail_url)}" src="${esc(item.video_url)}"></video>
+          </div>
+          ${statsLine ? `<div class="tech-tags"><span class="tag tag-pass">${statsLine}</span></div>` : ''}
+          <div class="tech-tags">
+            <span class="tag">📐 ${esc(tech.width)}×${esc(tech.height)}</span>
+            <span class="tag">⏱️ ${esc(tech.duration)}s</span>
+            <span class="tag">🔊 ${tech.has_audio ? 'Có tiếng' : 'Tắt tiếng'}</span>
+            ${techChecksHtml}
+          </div>
+          <div class="video-links-row">
+            <a class="btn btn-outline btn-sm" href="${esc(item.video_url)}" download>⬇️ Tải video gốc</a>
+            ${item.webpage_url ? `<a class="btn btn-ghost btn-sm" href="${esc(item.webpage_url)}" target="_blank" rel="noopener">↗️ Mở nguồn gốc</a>` : ''}
+          </div>
+        </div>
+
+        <div class="score-col">
+          <div class="score-top">
+            <div>
+              <h3 class="video-title">${esc(item.title)}</h3>
+              <div class="video-meta-line">
+                ${item.uploader ? `Kênh: <strong>${esc(item.uploader)}</strong> · ` : ''}
+                ${statsLine ? `${statsLine} · ` : ''}
+                AI chấm: <code>${esc(sc.model_used)}</code>
+              </div>
+            </div>
+            <div class="score-badges">
+              <div class="verdict-stack">
+                <span class="badge badge-${tone}">${tone === 'pass' ? '✅' : (tone === 'warn' ? '⚠️' : '❌')} ${esc(sc.verdict)}</span>
+                <span class="badge badge-${adsTone}">📣 ${esc(sc.ads_recommendation)}</span>
+                ${sc.has_watermark ? '<span class="badge badge-fail">🚫 Phát hiện Watermark</span>' : ''}
+              </div>
+              <div class="score-circle sc-${tone}">
+                <span class="num">${esc(sc.overall_score)}</span>
+                <span class="den">/100</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="meta-callout ${tone}">
+            <div class="meta-callout-title">
+              <span>🎯 Đánh giá Vòng Test Đầu Tiên của Meta:</span>
+              <span class="badge ${sc.pass_meta_test_loop ? 'badge-pass' : 'badge-warn'}">
+                ${sc.pass_meta_test_loop ? 'Đủ điều kiện qua vòng test' : 'Rủi ro trượt vòng test'}
+              </span>
+            </div>
+            <div>${esc(sc.meta_test_loop_reason)}</div>
+            ${sc.ads_reason ? `<div style="margin-top:6px;color:#cbd5e1"><strong>Quảng cáo Meta Ads:</strong> ${esc(sc.ads_reason)}</div>` : ''}
+          </div>
+
+          <div class="criteria-grid">${criteriaHtml}</div>
+
+          <div class="sub-tabs">
+            <button class="sub-tab active" onclick="switchCardSubTab('${esc(item.uid)}','notes',this)">📋 Phân tích &amp; Cách sửa</button>
+            <button class="sub-tab" onclick="switchCardSubTab('${esc(item.uid)}','caption',this)">✍️ Content đăng luôn (Reels + Ads)</button>
+            <button class="sub-tab" onclick="switchCardSubTab('${esc(item.uid)}','frames',this)">🎞️ Khung hình đã soi (${(item.preview_frames || []).length})</button>
+          </div>
+
+          <div class="sub-panel active" data-panel="notes">
+            ${timelineHtml}
+            <div class="two-col-notes">
+              <div class="note-box">
+                <h4>✅ Điểm mạnh</h4>
+                <ul>${(sc.strengths || []).length ? sc.strengths.map(s => `<li>${esc(s)}</li>`).join('') : '<li>Chưa ghi nhận điểm nổi bật</li>'}</ul>
+              </div>
+              <div class="note-box">
+                <h4>🛠️ Cần chỉnh sửa để tăng tỷ lệ qua vòng test</h4>
+                <ul>${(sc.improvements || []).length ? sc.improvements.map(s => `<li>${esc(s)}</li>`).join('') : '<li>Video đã khá hoàn thiện</li>'}</ul>
+              </div>
+            </div>
+            ${sc.watermark_detail ? `<div class="hint-text mt-12"><strong>Kiểm tra Watermark:</strong> ${esc(sc.watermark_detail)}</div>` : ''}
+            ${policyHtml}
+          </div>
+
+          <div class="sub-panel" data-panel="frames">
+            <div class="frames-strip">${framesHtml}</div>
+            <div class="hint-text">Bấm vào từng khung hình để phóng to kiểm tra chữ/watermark.</div>
+          </div>
+
+          <div class="sub-panel" data-panel="caption">
+            ${sc.hook_overlay_text ? `
+              <div class="hook-row" style="margin-bottom:10px;">
+                <span><strong>⚡ Chữ Hook 3s đầu:</strong> ${esc(sc.hook_overlay_text)}</span>
+                <button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(sc.hook_overlay_text)})'>📋 Copy</button>
+              </div>` : ''}
+
+            ${sc.suggested_caption ? `
+              <div class="content-block" style="margin-bottom:10px;">
+                <div class="content-block-head">
+                  <span class="content-block-title">🎬 Caption đăng Reels gợi ý sẵn</span>
+                  <button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(sc.suggested_caption)})'>📋 Copy đăng ngay</button>
+                </div>
+                <div class="content-text">${esc(sc.suggested_caption)}</div>
+              </div>` : ''}
+
+            ${sc.pinned_comment ? `
+              <div class="hook-row" style="margin-bottom:10px;">
+                <span><strong>💬 Comment ghim:</strong> ${esc(sc.pinned_comment)}</span>
+                <button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(sc.pinned_comment)})'>📋 Copy</button>
+              </div>` : ''}
+
+            <div class="inline-content-form">
+              <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;color:#c7d2fe;">✨ Tạo trọn bộ Content đăng Meta (Bài Reels + Bài chạy Ads + 3 Hook + Comment ghim)</div>
+              <div class="inline-form-grid">
+                <input id="cprice-${esc(item.uid)}" type="text" class="input" placeholder="Giá / Ưu đãi (VD: 159K - Freeship)" />
+                <input id="ccta-${esc(item.uid)}" type="text" class="input" placeholder="CTA (VD: Cmt cân nặng tư vấn size)" />
+                <select id="cstyle-${esc(item.uid)}" class="input">
+                  <option value="ads_convert">🔥 Chạy Meta Ads chốt đơn</option>
+                  <option value="reels_viral">🎬 Đăng Reels lên xu hướng</option>
+                  <option value="story_review">💬 Review chân thật</option>
+                  <option value="short_trend">⚡ Ngắn gọn bắt trend</option>
+                </select>
+              </div>
+              <button id="cbtn-${esc(item.uid)}" class="btn btn-primary btn-sm" onclick="generateCardContent('${esc(item.uid)}')">
+                ✍️ Viết bộ Content đăng luôn từ video này
+              </button>
+              <div id="cout-${esc(item.uid)}"></div>
+            </div>
+
+            <div style="margin-top:12px;"><strong>🎙️ Lời thoại trong video:</strong></div>
+            <div class="caption-box">${esc(sc.transcript || '(Không có lời thoại rõ ràng)')}</div>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+async function openHistoryModal() {
+  document.getElementById('historyModal').classList.remove('hidden');
+  const box = document.getElementById('historyList');
+  box.innerHTML = '<div class="empty-state">Đang tải lịch sử...</div>';
+  try {
+    const res = await fetch('/api/history');
+    const items = await res.json();
+    if (!items.length) {
+      box.innerHTML = '<div class="empty-state">Chưa có lịch sử chấm điểm nào.</div>';
+      return;
+    }
+    box.innerHTML = items.map(h => {
+      const cnt = (h.results || []).length;
+      const passed = (h.results || []).filter(r => r.score?.verdict === 'ĐẠT CHUẨN').length;
+      const dt = h.created_at ? new Date(h.created_at).toLocaleString('vi-VN') : '';
+      return `
+        <div class="history-item">
+          <div>
+            <div class="history-title">🔍 ${esc(h.query)}</div>
+            <div class="history-meta">${dt} · ${cnt} video (${passed} đạt chuẩn)</div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-primary btn-sm" onclick="loadHistoryJob('${esc(h.job_id)}')">Xem kết quả</button>
+            <button class="btn btn-ghost btn-sm" onclick="deleteHistoryJob('${esc(h.job_id)}')">🗑️</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (e) {
+    box.innerHTML = '<div class="empty-state">Lỗi tải lịch sử.</div>';
+  }
+}
+
+function closeHistoryModal() {
+  document.getElementById('historyModal').classList.add('hidden');
+}
+
+function retryBroaderHunt() {
+  const maxScanEl = document.getElementById('searchMaxScan');
+  if (maxScanEl) maxScanEl.value = '12';
+  const huntEl = document.getElementById('searchHuntMode');
+  if (huntEl) huntEl.value = 'true';
+  startSearchJob();
+}
+
+async function loadHistoryJob(jobId) {
+  closeHistoryModal();
+  const res = await fetch(`/api/jobs/${jobId}`);
+  if (!res.ok) return showToast('❌ Không tìm thấy lịch sử này.');
+  const job = await res.json();
+  currentFilter = job.hunt_until_pass ? 'ĐẠT CHUẨN' : 'ALL';
+  document.querySelectorAll('.filter-pill').forEach(p => p.classList.toggle('active', p.dataset.filter === currentFilter));
+  document.getElementById('progressCard').classList.remove('hidden');
+  renderJobState(job);
+}
+
+async function deleteHistoryJob(jobId) {
+  await fetch(`/api/history/${jobId}`, { method: 'DELETE' });
+  openHistoryModal();
+  showToast('🗑️ Đã xóa mục lịch sử.');
+}
+
+
+function renderContentPackHtml(data) {
+  const hooksHtml = (data.hook_overlays || []).map((h, i) => `
+    <div class="hook-row">
+      <span><strong>Hook ${i + 1}:</strong> ${esc(h)}</span>
+      <button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(h)})'>📋 Copy</button>
+    </div>
+  `).join('');
+
+  return `
+    <div class="content-pack">
+      <div class="hint-text">✅ ${esc(data.policy_check)} · <span class="muted">AI viết: ${esc(data.model_used)}</span></div>
+
+      <div class="content-block">
+        <div class="content-block-head">
+          <span class="content-block-title">🎬 Phiên bản 1 — Đăng Facebook / Instagram Reels (Kéo tương tác vòng test)</span>
+          <button class="btn btn-primary btn-sm" onclick='copyText(${JSON.stringify(data.reels_post)})'>📋 Copy đăng Reels</button>
+        </div>
+        <div class="content-text">${esc(data.reels_post)}</div>
+      </div>
+
+      <div class="content-block">
+        <div class="content-block-head">
+          <span class="content-block-title">📣 Phiên bản 2 — Chạy Meta Ads bán hàng (Sạch chính sách Ads)</span>
+          <button class="btn btn-primary btn-sm" onclick='copyText(${JSON.stringify(data.ads_post)})'>📋 Copy chạy Ads</button>
+        </div>
+        <div class="content-text">${esc(data.ads_post)}</div>
+      </div>
+
+      ${hooksHtml ? `
+        <div class="content-block">
+          <div class="content-block-head">
+            <span class="content-block-title">⚡ 3 gợi ý chữ Hook chèn 3 giây đầu video</span>
+          </div>
+          <div class="hook-chips">${hooksHtml}</div>
+        </div>` : ''}
+
+      ${data.pinned_comment ? `
+        <div class="content-block">
+          <div class="content-block-head">
+            <span class="content-block-title">💬 Bình luận ghim đầu bài (Kéo Inbox / Comment)</span>
+            <button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(data.pinned_comment)})'>📋 Copy</button>
+          </div>
+          <div class="content-text">${esc(data.pinned_comment)}</div>
+        </div>` : ''}
+
+      ${data.hashtags ? `
+        <div class="hook-row">
+          <span><strong>#️⃣ Hashtag chuẩn ngách:</strong> ${esc(data.hashtags)}</span>
+          <button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(data.hashtags)})'>📋 Copy</button>
+        </div>` : ''}
+    </div>
+  `;
+}
+
+async function generateCardContent(uid) {
+  const item = currentResults.find(r => r.uid === uid);
+  if (!item) return;
+  const btn = document.getElementById(`cbtn-${uid}`);
+  const out = document.getElementById(`cout-${uid}`);
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang viết bộ Content chuẩn Meta...';
+
+  try {
+    const payload = {
+      topic: currentJobMeta?.query || item.title || '',
+      title: item.title || '',
+      transcript: item.score?.transcript || item.description || '',
+      strengths: item.score?.strengths || [],
+      price_offer: document.getElementById(`cprice-${uid}`)?.value?.trim() || '',
+      shop_cta: document.getElementById(`ccta-${uid}`)?.value?.trim() || '',
+      style: document.getElementById(`cstyle-${uid}`)?.value || 'ads_convert',
+    };
+    const res = await fetch('/api/content/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Lỗi tạo content');
+    out.innerHTML = renderContentPackHtml(data);
+    showToast('✅ Đã viết xong trọn bộ Content đăng Meta!');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Viết lại bộ Content khác';
+  }
+}
+
+async function generateStandaloneContent() {
+  const topic = document.getElementById('csTopic').value.trim();
+  if (!topic) {
+    showToast('⚠️ Hãy nhập tên sản phẩm hoặc chủ đề trước!');
+    document.getElementById('csTopic').focus();
+    return;
+  }
+  const btn = document.getElementById('btnStandaloneContent');
+  const out = document.getElementById('standaloneContentResult');
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang viết bộ Content chuẩn Meta...';
+
+  try {
+    const payload = {
+      topic,
+      title: topic,
+      transcript: document.getElementById('csNotes').value.trim(),
+      strengths: [],
+      price_offer: document.getElementById('csPrice').value.trim(),
+      shop_cta: document.getElementById('csCta').value.trim(),
+      style: document.getElementById('csStyle').value,
+    };
+    const res = await fetch('/api/content/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Lỗi tạo content');
+    out.classList.remove('hidden');
+    out.innerHTML = renderContentPackHtml(data);
+    showToast('✅ Đã viết xong trọn bộ Content đăng Meta!');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '✨ Tạo trọn bộ Content đăng Meta ngay';
+  }
+}
