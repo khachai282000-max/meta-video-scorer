@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from services.auth_store import AuthStore
 from services.meta_scorer import (
     PROVIDER_PRESETS,
     build_technical_only_report,
@@ -43,7 +44,7 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE = DATA_DIR / "config.json"
 HISTORY_FILE = DATA_DIR / "history.json"
 
-app = FastAPI(title="Meta AI Video Finder & Scorer", version="1.1.0")
+app = FastAPI(title="Meta AI Video Finder & Scorer", version="1.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -51,42 +52,35 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
-SESSION_SECRET = os.environ.get("SESSION_SECRET", "meta-video-scorer-secret-key").encode("utf-8")
-
-
-def _make_auth_token(password: str) -> str:
-    return hmac.new(SESSION_SECRET, password.encode("utf-8"), hashlib.sha256).hexdigest()
+AUTH_STORE = AuthStore(DATA_DIR)
+PUBLIC_PATHS = {
+    "/",
+    "/favicon.ico",
+    "/api/health",
+    "/api/auth/me",
+    "/api/auth/login",
+    "/api/auth/register",
+    "/api/auth/logout",
+}
 
 
 @app.middleware("http")
-async def optional_password_guard(request: Request, call_next):
-    """If APP_PASSWORD env var is set on Cloud, require simple cookie login before accessing the app."""
-    if not APP_PASSWORD:
-        return await call_next(request)
+async def session_auth_guard(request: Request, call_next):
+    """Protect all app APIs & media with signed session cookie and live user approval check."""
     path = request.url.path
-    if path in {"/api/health", "/api/auth/login", "/api/auth/status"} or path.startswith("/static/"):
+    user = AUTH_STORE.verify_session(request.cookies.get("mvs_session", ""))
+    request.state.user = user
+
+    if path in PUBLIC_PATHS or path.startswith("/static/"):
         return await call_next(request)
-    token = request.cookies.get("mvs_auth", "")
-    if hmac.compare_digest(token, _make_auth_token(APP_PASSWORD)):
-        return await call_next(request)
-    if path.startswith("/api/"):
-        return JSONResponse({"detail": "Cần đăng nhập mật khẩu để sử dụng."}, status_code=401)
-    # Serve lightweight built-in Vietnamese login page
-    login_html = """<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Đăng nhập — Meta AI Video Scorer</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b14;color:#f1f5f9;font-family:'Segoe UI',sans-serif;}
-.box{width:92%;max-width:380px;background:#0f172a;border:1px solid rgba(148,163,184,.2);border-radius:16px;padding:26px;box-shadow:0 16px 40px rgba(0,0,0,.5);}
-h2{margin:0 0 8px;font-size:20px;}p{margin:0 0 16px;color:#94a3b8;font-size:13.5px;}
-input{width:100%;box-sizing:border-box;padding:11px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.25);background:#070b14;color:#fff;font-size:14px;margin-bottom:12px;}
-button{width:100%;padding:11px;border:none;border-radius:10px;background:linear-gradient(135deg,#3b82f6,#6366f1);color:#fff;font-weight:700;font-size:14.5px;cursor:pointer;}
-.err{color:#fca5a5;font-size:13px;margin-top:10px;min-height:18px;}</style></head>
-<body><div class="box"><h2>🔐 Meta AI Video Scorer</h2><p>Nhập mật khẩu truy cập ứng dụng của bạn:</p>
-<input id="pw" type="password" placeholder="Mật khẩu..." onkeydown="if(event.key==='Enter')login()"/>
-<button onclick="login()">Đăng nhập</button><div id="err" class="err"></div></div>
-<script>async function login(){const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('pw').value})});
-if(r.ok){location.reload();}else{document.getElementById('err').textContent='❌ Sai mật khẩu, thử lại nhé!';}}</script></body></html>"""
-    return HTMLResponse(login_html, status_code=200)
+
+    if not user:
+        return JSONResponse({"detail": "Vui lòng đăng nhập tài khoản đã được duyệt."}, status_code=401)
+
+    if path.startswith("/api/admin/") and user.get("role") != "admin":
+        return JSONResponse({"detail": "Chỉ tài khoản Admin mới có quyền này."}, status_code=403)
+
+    return await call_next(request)
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -472,22 +466,136 @@ class SettingsUpdate(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    username: str = ""
     password: str = ""
+
+
+class RegisterRequest(BaseModel):
+    username: str = ""
+    password: str = ""
+    full_name: str = ""
+    contact: str = ""
+
+
+class AdminCreateUserRequest(BaseModel):
+    username: str = ""
+    password: str = ""
+    full_name: str = ""
+    contact: str = ""
+
+
+class AdminPasswordRequest(BaseModel):
+    username: str = ""
+    new_password: str = ""
 
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "version": "1.1.0"}
+    return {"status": "ok", "version": "1.2.0"}
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        return {"authenticated": False, "user": None, "pending_count": 0}
+    pending = AUTH_STORE.pending_count() if user.get("role") == "admin" else 0
+    return {"authenticated": True, "user": user, "pending_count": pending}
 
 
 @app.post("/api/auth/login")
 def auth_login(req: LoginRequest):
-    if not APP_PASSWORD or hmac.compare_digest(req.password, APP_PASSWORD):
-        resp = JSONResponse({"ok": True})
-        if APP_PASSWORD:
-            resp.set_cookie("mvs_auth", _make_auth_token(APP_PASSWORD), httponly=True, samesite="lax", max_age=86400 * 30)
-        return resp
-    raise HTTPException(status_code=401, detail="Sai mật khẩu")
+    user, err = AUTH_STORE.authenticate(req.username, req.password)
+    if not user:
+        raise HTTPException(status_code=401, detail=err)
+    token = AUTH_STORE.sign_session(user["username"])
+    resp = JSONResponse({
+        "ok": True,
+        "user": user,
+        "pending_count": AUTH_STORE.pending_count() if user.get("role") == "admin" else 0,
+    })
+    resp.set_cookie("mvs_session", token, httponly=True, samesite="lax", max_age=86400 * 30)
+    return resp
+
+
+@app.post("/api/auth/register")
+def auth_register(req: RegisterRequest):
+    user, err = AUTH_STORE.register_user(
+        username=req.username,
+        password=req.password,
+        full_name=req.full_name,
+        contact=req.contact,
+        auto_approve=False,
+    )
+    if not user:
+        raise HTTPException(status_code=400, detail=err)
+    return {
+        "ok": True,
+        "message": "✅ Đăng ký thành công! Tài khoản của bạn đã được gửi tới Admin chờ duyệt.",
+        "user": user,
+    }
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("mvs_session")
+    return resp
+
+
+@app.get("/api/admin/users")
+def admin_list_users():
+    return {
+        "users": AUTH_STORE.list_users(),
+        "pending_count": AUTH_STORE.pending_count(),
+    }
+
+
+@app.post("/api/admin/users/{username}/approve")
+def admin_approve_user(username: str):
+    ok, err = AUTH_STORE.set_status(username, "approved")
+    if not ok:
+        raise HTTPException(status_code=400, detail=err)
+    return {"ok": True, "pending_count": AUTH_STORE.pending_count()}
+
+
+@app.post("/api/admin/users/{username}/block")
+def admin_block_user(username: str):
+    ok, err = AUTH_STORE.set_status(username, "blocked")
+    if not ok:
+        raise HTTPException(status_code=400, detail=err)
+    return {"ok": True, "pending_count": AUTH_STORE.pending_count()}
+
+
+@app.delete("/api/admin/users/{username}")
+def admin_delete_user(username: str):
+    ok, err = AUTH_STORE.delete_user(username)
+    if not ok:
+        raise HTTPException(status_code=400, detail=err)
+    return {"ok": True, "pending_count": AUTH_STORE.pending_count()}
+
+
+@app.post("/api/admin/users/create")
+def admin_create_user(req: AdminCreateUserRequest):
+    user, err = AUTH_STORE.register_user(
+        username=req.username,
+        password=req.password,
+        full_name=req.full_name,
+        contact=req.contact,
+        auto_approve=True,
+    )
+    if not user:
+        raise HTTPException(status_code=400, detail=err)
+    return {"ok": True, "user": user}
+
+
+@app.post("/api/admin/change-password")
+def admin_change_password(req: AdminPasswordRequest, request: Request):
+    target_user = (req.username or request.state.user.get("username", "")).strip()
+    ok, err = AUTH_STORE.change_password(target_user, req.new_password)
+    if not ok:
+        raise HTTPException(status_code=400, detail=err)
+    return {"ok": True}
 
 
 @app.get("/")
@@ -496,29 +604,33 @@ def index():
 
 
 @app.get("/api/settings")
-def get_settings():
+def get_settings(request: Request):
     cfg = _load_config()
     cur_prov = cfg.get("provider", "groq")
     api_keys = cfg.get("api_keys") or {}
-    masked_by_provider: Dict[str, str] = {}
-    for p_name, k_val in api_keys.items():
-        if k_val:
-            masked_by_provider[p_name] = (k_val[:6] + "..." + k_val[-4:]) if len(k_val) > 12 else "****"
     raw_key = api_keys.get(cur_prov, "")
+    is_admin = (getattr(request.state, "user", None) or {}).get("role") == "admin"
+    masked_by_provider: Dict[str, str] = {}
+    if is_admin:
+        for p_name, k_val in api_keys.items():
+            if k_val:
+                masked_by_provider[p_name] = (k_val[:6] + "..." + k_val[-4:]) if len(k_val) > 12 else "****"
     return {
         "provider": cur_prov,
         "has_api_key": bool(raw_key),
         "api_key_masked": masked_by_provider.get(cur_prov, ""),
         "saved_providers": masked_by_provider,
         "model_id": cfg.get("model_id", PROVIDER_PRESETS.get(cur_prov, PROVIDER_PRESETS["groq"])["default_model"]),
-        "custom_base_url": cfg.get("custom_base_url", ""),
+        "custom_base_url": cfg.get("custom_base_url", "") if is_admin else "",
         "enable_whisper": cfg.get("enable_whisper", True),
         "presets": PROVIDER_PRESETS,
     }
 
 
 @app.post("/api/settings")
-def update_settings(req: SettingsUpdate):
+def update_settings(req: SettingsUpdate, request: Request):
+    if (getattr(request.state, "user", None) or {}).get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Chỉ tài khoản Admin mới được thay đổi cài đặt API Key.")
     cfg = _load_config()
     api_keys = dict(cfg.get("api_keys") or {})
     cfg["provider"] = req.provider
