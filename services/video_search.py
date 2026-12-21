@@ -30,21 +30,153 @@ def _sanitize_filename(name: str) -> str:
     return cleaned[:60].strip(" _") or "video"
 
 
+def _extract_tiktok_links_from_items(
+    items: List[Dict[str, str]],
+    query: str,
+    excluded: Set[str],
+    seen: Set[str],
+    limit: int,
+) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    for it in items:
+        href = (it.get("url") or it.get("link") or it.get("href") or "").strip()
+        m = re.search(r'(https?://(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9._-]+/video/(\d+))', href)
+        if not m:
+            continue
+        clean_url = m.group(1).replace("://m.tiktok.com/", "://www.tiktok.com/")
+        vid_id = m.group(2)
+        if vid_id in excluded or clean_url in excluded or clean_url in seen:
+            continue
+        seen.add(clean_url)
+        out.append({
+            "url": clean_url,
+            "id": vid_id,
+            "title": (it.get("title") or f"TikTok ({query})").replace(" | TikTok", "").strip(),
+            "snippet": (it.get("snippet") or it.get("content") or it.get("body") or "").strip(),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _search_tiktok_via_serper(
+    query: str,
+    api_key: str,
+    limit: int,
+    excluded: Set[str],
+    seen: Set[str],
+) -> List[Dict[str, str]]:
+    """Ultra-fast (0.3s) Google Search API via Serper.dev — never blocked on Render Cloud IPs!"""
+    if not api_key:
+        return []
+    found: List[Dict[str, str]] = []
+    queries = [
+        (f'site:tiktok.com "/video/" {query}', 1),
+        (f'site:tiktok.com "/video/" {query} review xuhuong', 1),
+    ]
+    if excluded:
+        # On repeat searches, also query page 2 & fresh shopping/outfit angles
+        queries = [
+            (f'site:tiktok.com "/video/" {query}', 2),
+            (f'site:tiktok.com "/video/" {query} mẫu mới review', 1),
+            (f'site:tiktok.com "/video/" {query} phối đồ', 1),
+        ]
+    headers = {"X-API-KEY": api_key.strip(), "Content-Type": "application/json"}
+    with httpx.Client(timeout=12.0) as client:
+        for q_str, page_num in queries:
+            try:
+                resp = client.post(
+                    "https://google.serper.dev/search",
+                    headers=headers,
+                    json={"q": q_str, "gl": "vn", "hl": "vi", "num": 20, "page": page_num},
+                )
+                if resp.status_code != 200:
+                    continue
+                organic = resp.json().get("organic") or []
+                batch = _extract_tiktok_links_from_items(organic, query, excluded, seen, limit - len(found))
+                found.extend(batch)
+                if len(found) >= limit:
+                    break
+            except Exception:
+                continue
+    return found
+
+
+def _search_tiktok_via_tavily(
+    query: str,
+    api_key: str,
+    limit: int,
+    excluded: Set[str],
+    seen: Set[str],
+) -> List[Dict[str, str]]:
+    """Monthly-renewing free search API via Tavily (1,000 free/month forever) — cloud-IP safe!"""
+    if not api_key:
+        return []
+    found: List[Dict[str, str]] = []
+    q_variants = [f"{query} video tiktok", f"{query} review mẫu mới tiktok"]
+    if excluded:
+        random.shuffle(q_variants)
+        q_variants.append(f"{query} phối đồ xuhuong tiktok")
+
+    with httpx.Client(timeout=15.0) as client:
+        for q_str in q_variants[:2]:
+            try:
+                resp = client.post(
+                    "https://api.tavily.com/search",
+                    json={
+                        "api_key": api_key.strip(),
+                        "query": q_str,
+                        "include_domains": ["tiktok.com"],
+                        "max_results": 20,
+                        "search_depth": "basic",
+                    },
+                )
+                if resp.status_code != 200:
+                    continue
+                items = resp.json().get("results") or []
+                batch = _extract_tiktok_links_from_items(items, query, excluded, seen, limit - len(found))
+                found.extend(batch)
+                if len(found) >= limit:
+                    break
+            except Exception:
+                continue
+    return found
+
+
 def _search_tiktok_urls_via_web(
     query: str,
     limit: int = 12,
     trending_only: bool = True,
     exclude_ids: Optional[Set[str]] = None,
+    serper_api_key: str = "",
+    tavily_api_key: str = "",
+    progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[Dict[str, str]]:
-    """Discover fresh public TikTok /video/ URLs fast (<= 16s time budget, cloud-IP safe)."""
-    from ddgs import DDGS
-
+    """Discover fresh public TikTok /video/ URLs using Serper -> Tavily -> free ddgs waterfall."""
     excluded = exclude_ids or set()
     found: List[Dict[str, str]] = []
-    seen = set()
+    seen: Set[str] = set()
+
+    # 1. Serper.dev (fastest, 0.3s, 2,500 free)
+    if serper_api_key.strip():
+        if progress_cb:
+            progress_cb("⚡ Đang săn link TikTok siêu tốc qua Serper Google API...")
+        found.extend(_search_tiktok_via_serper(query, serper_api_key, limit, excluded, seen))
+        if len(found) >= limit:
+            return found[:limit]
+
+    # 2. Tavily (1,000 free/month renewing forever!)
+    if tavily_api_key.strip() and len(found) < limit:
+        if progress_cb:
+            progress_cb("🔍 Đang săn link TikTok qua Tavily API (1,000 lượt miễn phí/tháng)...")
+        found.extend(_search_tiktok_via_tavily(query, tavily_api_key, limit - len(found), excluded, seen))
+        if len(found) >= limit:
+            return found[:limit]
+
+    # 3. Free keyless ddgs fallback (<= 16s time budget)
+    from ddgs import DDGS
     started = time.monotonic()
 
-    # Compact, high-signal product queries (max 4 requests so cloud IPs don't get rate-limited or hang!)
     angles = [
         f'site:tiktok.com {query} review video',
         f'site:tiktok.com {query} xuhuong video',
@@ -66,9 +198,9 @@ def _search_tiktok_urls_via_web(
     ]
 
     for sq, backend in attempts:
-        if time.monotonic() - started > 16.0 and found:
+        if time.monotonic() - started > 14.0 and found:
             break
-        if time.monotonic() - started > 22.0:
+        if time.monotonic() - started > 18.0:
             break
         try:
             with DDGS(timeout=8) as ddgs:
@@ -80,26 +212,13 @@ def _search_tiktok_urls_via_web(
                         backend=backend,
                     )
                 )
-            for it in items:
-                href = (it.get("href") or "").strip()
-                m = re.search(r'(https?://(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9._-]+/video/(\d+))', href)
-                if m:
-                    clean_url = m.group(1).replace("://m.tiktok.com/", "://www.tiktok.com/")
-                    vid_id = m.group(2)
-                    if vid_id in excluded or clean_url in excluded or clean_url in seen:
-                        continue
-                    seen.add(clean_url)
-                    found.append({
-                        "url": clean_url,
-                        "id": vid_id,
-                        "title": (it.get("title") or f"TikTok ({query})").replace(" | TikTok", "").strip(),
-                        "snippet": (it.get("body") or "").strip(),
-                    })
-                    if len(found) >= limit:
-                        return found
+            batch = _extract_tiktok_links_from_items(items, query, excluded, seen, limit - len(found))
+            found.extend(batch)
+            if len(found) >= limit:
+                return found[:limit]
         except Exception:
             continue
-    return found
+    return found[:limit]
 
 
 def _compute_relevance(text: str, query: str) -> float:
@@ -186,12 +305,13 @@ def search_videos(
     trending_only: bool = True,
     min_views: int = 0,
     exclude_ids: Optional[Set[str]] = None,
+    serper_api_key: str = "",
+    tavily_api_key: str = "",
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Search for fresh videos matching `query` from selected source, automatically skipping `exclude_ids`.
-    When `trending_only=True`, scans a wider pool for viral metrics (views/likes/comments)
-    and returns the highest-performing unseen videos meeting duration & view thresholds!
+    Supports `tiktok_only` (strict TikTok, no YouTube fallback) and `tiktok` (TikTok + YouTube backup).
     """
     query = query.strip()
     if not query:
@@ -205,8 +325,8 @@ def search_videos(
 
     results: List[Dict[str, Any]] = []
 
-    if source == "tiktok":
-        pool_size = max(max_results * 3, 12) if trending_only else max(max_results * 2, 8)
+    if source in {"tiktok", "tiktok_only"}:
+        pool_size = max(max_results * 3, 14) if trending_only else max(max_results * 2, 10)
         if progress_cb:
             progress_cb(f'Đang quét nguồn video TikTok mới cho từ khóa "{query}"...')
         tiktok_items = _search_tiktok_urls_via_web(
@@ -214,6 +334,9 @@ def search_videos(
             limit=pool_size,
             trending_only=trending_only,
             exclude_ids=excluded,
+            serper_api_key=serper_api_key,
+            tavily_api_key=tavily_api_key,
+            progress_cb=progress_cb,
         )
 
         if tiktok_items and trending_only:
@@ -279,6 +402,13 @@ def search_videos(
             })
         if results:
             return results[:max_results]
+        if source == "tiktok_only":
+            if progress_cb:
+                progress_cb(
+                    "⚠️ Không tìm được video TikTok mới nào (chế độ Chỉ TikTok không chuyển sang YouTube). "
+                    "Hãy nạp key Tavily (1,000 lượt miễn phí/tháng) hoặc Serper (2,500 lượt miễn phí) trong ⚙️ Cài đặt AI!"
+                )
+            return []
         if progress_cb:
             progress_cb("Không tìm thấy đủ link TikTok trực tiếp, tự động chuyển sang tìm YouTube Shorts...")
 
