@@ -10,23 +10,84 @@
   <div class="bg-glow bg-glow-1"></div>
   <div class="bg-glow bg-glow-2"></div>
 
+  <!-- AUTH SCREEN (Shown when not logged in) -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-logo">∞</div>
+        <div>
+          <div class="brand-title">Meta AI Video Scorer</div>
+          <div class="brand-sub">Hệ thống tìm &amp; chấm điểm video chuẩn Meta · Yêu cầu đăng nhập</div>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="authTabLogin" class="auth-tab active" onclick="switchAuthMode('login')">🔐 Đăng nhập</button>
+        <button id="authTabRegister" class="auth-tab" onclick="switchAuthMode('register')">📝 Đăng ký xin duyệt</button>
+      </div>
+
+      <!-- LOGIN FORM -->
+      <div id="authLoginForm">
+        <div class="field">
+          <label for="loginUsername">Tên đăng nhập</label>
+          <input id="loginUsername" type="text" class="input" placeholder="Nhập tên đăng nhập..." autocomplete="username" onkeydown="if(event.key==='Enter') submitLogin()" />
+        </div>
+        <div class="field mt-12">
+          <label for="loginPassword">Mật khẩu</label>
+          <input id="loginPassword" type="password" class="input" placeholder="Nhập mật khẩu..." autocomplete="current-password" onkeydown="if(event.key==='Enter') submitLogin()" />
+        </div>
+        <div id="loginMsg" class="auth-msg"></div>
+        <button id="btnLogin" class="btn btn-primary btn-lg mt-12" style="width:100%" onclick="submitLogin()">Đăng nhập vào hệ thống</button>
+      </div>
+
+      <!-- REGISTER FORM -->
+      <div id="authRegisterForm" class="hidden">
+        <div class="field">
+          <label for="regFullName">Họ và tên *</label>
+          <input id="regFullName" type="text" class="input" placeholder="VD: Nguyễn Văn A" />
+        </div>
+        <div class="field mt-12">
+          <label for="regUsername">Tên đăng nhập * (không dấu, liền nhau)</label>
+          <input id="regUsername" type="text" class="input" placeholder="VD: nguyenvana" />
+        </div>
+        <div class="field mt-12">
+          <label for="regContact">Số điện thoại / Zalo / Ghi chú (để Admin nhận ra bạn)</label>
+          <input id="regContact" type="text" class="input" placeholder="VD: 0912... - Team bán hàng" />
+        </div>
+        <div class="field mt-12">
+          <label for="regPassword">Mật khẩu * (tối thiểu 6 ký tự)</label>
+          <input id="regPassword" type="password" class="input" placeholder="Tạo mật khẩu đăng nhập..." onkeydown="if(event.key==='Enter') submitRegister()" />
+        </div>
+        <div id="regMsg" class="auth-msg"></div>
+        <button id="btnRegister" class="btn btn-primary btn-lg mt-12" style="width:100%" onclick="submitRegister()">Gửi yêu cầu đăng ký (Chờ Admin duyệt)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN APP SHELL (Hidden until authenticated) -->
+  <div id="appShell" class="hidden">
   <header class="topbar">
     <div class="container topbar-inner">
       <div class="brand">
         <div class="brand-logo">∞</div>
         <div>
           <div class="brand-title">Meta AI Video Scorer</div>
-          <div class="brand-sub">Tự động tìm kiếm &amp; chấm điểm chuẩn Meta Reels / Ads bằng Llama 4</div>
+          <div class="brand-sub">Tự động tìm kiếm &amp; chấm điểm chuẩn Meta Reels / Ads</div>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <button id="apiStatusBtn" class="status-pill status-warn" onclick="openSettingsModal()">
+        <button id="apiStatusBtn" class="status-pill status-warn" onclick="onApiStatusClick()">
           <span class="dot"></span>
           <span id="apiStatusText">Đang kiểm tra API...</span>
         </button>
+        <button id="btnAdminPanel" class="btn btn-admin hidden" onclick="openAdminModal()">
+          👑 Duyệt thành viên <span id="adminPendingBadge" class="pending-badge hidden">0</span>
+        </button>
         <button class="btn btn-ghost" onclick="openHistoryModal()">📜 Lịch sử</button>
-        <button class="btn btn-outline" onclick="openSettingsModal()">⚙️ Cài đặt Meta AI</button>
+        <button id="btnSettingsTop" class="btn btn-outline hidden" onclick="openSettingsModal()">⚙️ Cài đặt AI</button>
+        <span id="userBadge" class="user-pill"></span>
+        <button class="btn btn-ghost btn-sm" onclick="logoutUser()">🚪 Thoát</button>
       </div>
     </div>
   </header>
@@ -382,10 +443,49 @@
     </div>
   </div>
 
+  <!-- Admin Approval Modal -->
+  <div id="adminModal" class="modal hidden" onclick="if(event.target===this) closeAdminModal()">
+    <div class="modal-box modal-lg">
+      <div class="modal-header">
+        <h3>👑 Quản trị &amp; Duyệt thành viên</h3>
+        <button class="icon-close" onclick="closeAdminModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+          <div id="adminSummary" class="muted" style="font-size:13px;">Đang tải danh sách thành viên...</div>
+          <button class="btn btn-outline btn-sm" onclick="loadAdminUsers()">🔄 Làm mới</button>
+        </div>
+
+        <div id="adminUserList" class="history-list"></div>
+
+        <details class="admin-accordion mt-12">
+          <summary>➕ Tạo tài khoản nhanh cho nhân viên (vào dùng luôn không cần chờ)</summary>
+          <div class="inline-form-grid mt-12">
+            <input id="admNewName" type="text" class="input" placeholder="Họ tên (VD: Linh Sale)" />
+            <input id="admNewUser" type="text" class="input" placeholder="Tên đăng nhập (VD: linhsale)" />
+            <input id="admNewContact" type="text" class="input" placeholder="SĐT / Ghi chú" />
+            <input id="admNewPass" type="password" class="input" placeholder="Mật khẩu (>= 6 ký tự)" />
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="adminCreateUser()">✅ Tạo &amp; Kích hoạt ngay</button>
+        </details>
+
+        <details class="admin-accordion mt-12">
+          <summary>🔐 Đổi mật khẩu tài khoản Admin của bạn</summary>
+          <div class="inline-form-grid mt-12">
+            <input id="admMyNewPass" type="password" class="input" placeholder="Nhập mật khẩu Admin mới (>= 6 ký tự)" />
+            <button class="btn btn-primary btn-sm" onclick="adminChangeOwnPassword()">💾 Cập nhật mật khẩu</button>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+
   <!-- Lightbox for frame preview -->
   <div id="lightbox" class="modal hidden" onclick="this.classList.add('hidden')">
     <img id="lightboxImg" class="lightbox-img" src="" alt="Khung hình video" />
   </div>
+
+  </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>

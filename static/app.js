@@ -5,6 +5,8 @@ let currentFilter = 'ALL';
 let currentJobMeta = null;
 let settingsCache = null;
 let selectedUploadFile = null;
+let currentUser = null;
+let adminPollTimer = null;
 
 function esc(str) {
   return String(str ?? '')
@@ -43,12 +45,12 @@ async function loadSettings() {
 
     if (data.has_api_key) {
       statusBtn.className = 'status-pill status-ok';
-      statusText.textContent = `Meta AI (${data.provider.toUpperCase()}) đã sẵn sàng`;
+      statusText.textContent = `AI (${data.provider.toUpperCase()}) đã sẵn sàng`;
       banner.classList.add('hidden');
     } else {
       statusBtn.className = 'status-pill status-warn';
-      statusText.textContent = 'Chưa có API Key (Bấm cài đặt)';
-      banner.classList.remove('hidden');
+      statusText.textContent = currentUser?.role === 'admin' ? 'Chưa có API Key (Bấm cài đặt)' : 'Chờ Admin cấu hình AI';
+      banner.classList.toggle('hidden', currentUser?.role !== 'admin');
     }
 
     document.getElementById('cfgProvider').value = data.provider || 'groq';
@@ -120,9 +122,9 @@ function handleFileSelect(input) {
   }
 }
 
-// Drag & drop support
+// Drag & drop support + Auth Bootstrap
 window.addEventListener('DOMContentLoaded', () => {
-  loadSettings();
+  checkAuthSession();
   const dz = document.getElementById('uploadZone');
   if (dz) {
     ['dragenter', 'dragover'].forEach(evt =>
@@ -790,5 +792,301 @@ async function generateStandaloneContent() {
   } finally {
     btn.disabled = false;
     btn.textContent = '✨ Tạo trọn bộ Content đăng Meta ngay';
+  }
+}
+
+
+/* ================= AUTH & ADMIN APPROVAL ================= */
+function switchAuthMode(mode) {
+  document.getElementById('authTabLogin').classList.toggle('active', mode === 'login');
+  document.getElementById('authTabRegister').classList.toggle('active', mode === 'register');
+  document.getElementById('authLoginForm').classList.toggle('hidden', mode !== 'login');
+  document.getElementById('authRegisterForm').classList.toggle('hidden', mode !== 'register');
+  document.getElementById('loginMsg').textContent = '';
+  document.getElementById('regMsg').textContent = '';
+}
+
+function onApiStatusClick() {
+  if (currentUser?.role === 'admin') openSettingsModal();
+}
+
+function applyAuthUI(user, pendingCount = 0) {
+  currentUser = user;
+  const authScreen = document.getElementById('authScreen');
+  const appShell = document.getElementById('appShell');
+
+  if (!user) {
+    authScreen.classList.remove('hidden');
+    appShell.classList.add('hidden');
+    clearInterval(adminPollTimer);
+    return;
+  }
+
+  authScreen.classList.add('hidden');
+  appShell.classList.remove('hidden');
+
+  const isAdmin = user.role === 'admin';
+  document.getElementById('userBadge').textContent = isAdmin
+    ? `👑 ${user.username}`
+    : `👤 ${user.full_name || user.username}`;
+  document.getElementById('btnAdminPanel').classList.toggle('hidden', !isAdmin);
+  document.getElementById('btnSettingsTop').classList.toggle('hidden', !isAdmin);
+  updatePendingBadge(pendingCount);
+  loadSettings();
+
+  clearInterval(adminPollTimer);
+  if (isAdmin) {
+    adminPollTimer = setInterval(refreshPendingCount, 20000);
+  }
+}
+
+function updatePendingBadge(cnt) {
+  const badge = document.getElementById('adminPendingBadge');
+  if (!badge) return;
+  if (cnt > 0) {
+    badge.textContent = cnt;
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+async function refreshPendingCount() {
+  try {
+    const res = await fetch('/api/auth/me');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.authenticated) {
+      applyAuthUI(null);
+      return;
+    }
+    updatePendingBadge(data.pending_count || 0);
+  } catch (e) {}
+}
+
+async function checkAuthSession() {
+  try {
+    const res = await fetch('/api/auth/me');
+    const data = await res.json();
+    if (data.authenticated && data.user) {
+      applyAuthUI(data.user, data.pending_count || 0);
+    } else {
+      applyAuthUI(null);
+    }
+  } catch (e) {
+    applyAuthUI(null);
+  }
+}
+
+async function submitLogin() {
+  const username = document.getElementById('loginUsername').value.trim();
+  const password = document.getElementById('loginPassword').value;
+  const msg = document.getElementById('loginMsg');
+  const btn = document.getElementById('btnLogin');
+  msg.className = 'auth-msg';
+  msg.textContent = '';
+
+  if (!username || !password) {
+    msg.className = 'auth-msg err';
+    msg.textContent = '⚠️ Vui lòng nhập tên đăng nhập và mật khẩu.';
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      msg.className = 'auth-msg err';
+      msg.textContent = data.detail || 'Đăng nhập thất bại.';
+      return;
+    }
+    applyAuthUI(data.user, data.pending_count || 0);
+    showToast(`👋 Xin chào ${data.user.full_name || data.user.username}!`);
+  } catch (e) {
+    msg.className = 'auth-msg err';
+    msg.textContent = 'Không kết nối được máy chủ.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function submitRegister() {
+  const full_name = document.getElementById('regFullName').value.trim();
+  const username = document.getElementById('regUsername').value.trim();
+  const contact = document.getElementById('regContact').value.trim();
+  const password = document.getElementById('regPassword').value;
+  const msg = document.getElementById('regMsg');
+  const btn = document.getElementById('btnRegister');
+  msg.className = 'auth-msg';
+  msg.textContent = '';
+
+  if (!full_name || !username || !password) {
+    msg.className = 'auth-msg err';
+    msg.textContent = '⚠️ Vui lòng điền Họ tên, Tên đăng nhập và Mật khẩu.';
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ full_name, username, contact, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      msg.className = 'auth-msg err';
+      msg.textContent = `❌ ${data.detail || 'Đăng ký thất bại.'}`;
+      return;
+    }
+    msg.className = 'auth-msg ok';
+    msg.textContent = data.message;
+    document.getElementById('regPassword').value = '';
+  } catch (e) {
+    msg.className = 'auth-msg err';
+    msg.textContent = 'Không kết nối được máy chủ.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function logoutUser() {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  applyAuthUI(null);
+  showToast('👋 Đã đăng xuất.');
+}
+
+function openAdminModal() {
+  document.getElementById('adminModal').classList.remove('hidden');
+  loadAdminUsers();
+}
+
+function closeAdminModal() {
+  document.getElementById('adminModal').classList.add('hidden');
+}
+
+async function loadAdminUsers() {
+  const box = document.getElementById('adminUserList');
+  box.innerHTML = '<div class="empty-state">Đang tải danh sách thành viên...</div>';
+  try {
+    const res = await fetch('/api/admin/users');
+    if (!res.ok) {
+      box.innerHTML = '<div class="empty-state">Không có quyền quản trị.</div>';
+      return;
+    }
+    const data = await res.json();
+    const users = data.users || [];
+    updatePendingBadge(data.pending_count || 0);
+    const approvedCnt = users.filter(u => u.status === 'approved').length;
+    document.getElementById('adminSummary').innerHTML =
+      `Tổng <strong>${users.length}</strong> tài khoản · <span style="color:#fcd34d"><strong>${data.pending_count}</strong> đang chờ duyệt</span> · <span style="color:#6ee7b7"><strong>${approvedCnt}</strong> đang hoạt động</span>`;
+
+    box.innerHTML = users.map(u => {
+      const isAdmin = u.role === 'admin';
+      const stBadge = u.status === 'pending'
+        ? '<span class="badge badge-warn">⏳ Chờ duyệt</span>'
+        : (u.status === 'approved'
+            ? '<span class="badge badge-pass">✅ Đã duyệt</span>'
+            : '<span class="badge badge-fail">🚫 Đã khóa</span>');
+      const roleBadge = isAdmin ? '<span class="badge badge-info">👑 ADMIN</span>' : '';
+      const created = u.created_at ? new Date(u.created_at).toLocaleString('vi-VN') : '';
+
+      let actions = '';
+      if (!isAdmin) {
+        if (u.status === 'pending') {
+          actions = `
+            <button class="btn btn-primary btn-sm" onclick="adminSetStatus('${esc(u.username)}','approve')">✅ Duyệt cho vào</button>
+            <button class="btn btn-outline btn-sm" onclick="adminDeleteUser('${esc(u.username)}')">❌ Từ chối</button>`;
+        } else if (u.status === 'approved') {
+          actions = `
+            <button class="btn btn-outline btn-sm" onclick="adminSetStatus('${esc(u.username)}','block')">🔒 Khóa</button>
+            <button class="btn btn-ghost btn-sm" onclick="adminDeleteUser('${esc(u.username)}')">🗑️</button>`;
+        } else {
+          actions = `
+            <button class="btn btn-primary btn-sm" onclick="adminSetStatus('${esc(u.username)}','approve')">🔓 Mở khóa</button>
+            <button class="btn btn-ghost btn-sm" onclick="adminDeleteUser('${esc(u.username)}')">🗑️</button>`;
+        }
+      }
+
+      return `
+        <div class="user-row ${u.status === 'pending' ? 'pending' : ''}">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>${esc(u.full_name || u.username)}</strong>
+              <code style="color:#93c5fd">@${esc(u.username)}</code>
+              ${roleBadge} ${stBadge}
+            </div>
+            <div class="history-meta">
+              ${u.contact ? `📞 ${esc(u.contact)} · ` : ''}Đăng ký: ${created}
+            </div>
+          </div>
+          <div class="user-row-actions">${actions}</div>
+        </div>`;
+    }).join('');
+  } catch (e) {
+    box.innerHTML = '<div class="empty-state">Lỗi tải danh sách thành viên.</div>';
+  }
+}
+
+async function adminSetStatus(username, action) {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(username)}/${action}`, { method: 'POST' });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(action === 'approve' ? `✅ Đã duyệt tài khoản @${username}!` : `🔒 Đã khóa tài khoản @${username}.`);
+    loadAdminUsers();
+  } else {
+    showToast(`❌ ${data.detail || 'Thao tác thất bại'}`);
+  }
+}
+
+async function adminDeleteUser(username) {
+  if (!confirm(`Xóa tài khoản @${username}?`)) return;
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+  if (res.ok) {
+    showToast(`🗑️ Đã xóa tài khoản @${username}.`);
+    loadAdminUsers();
+  }
+}
+
+async function adminCreateUser() {
+  const full_name = document.getElementById('admNewName').value.trim();
+  const username = document.getElementById('admNewUser').value.trim();
+  const contact = document.getElementById('admNewContact').value.trim();
+  const password = document.getElementById('admNewPass').value;
+  if (!username || !password) return showToast('⚠️ Nhập tên đăng nhập và mật khẩu!');
+  const res = await fetch('/api/admin/users/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ full_name, username, contact, password }),
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`✅ Đã tạo & kích hoạt @${username}!`);
+    ['admNewName', 'admNewUser', 'admNewContact', 'admNewPass'].forEach(id => document.getElementById(id).value = '');
+    loadAdminUsers();
+  } else {
+    showToast(`❌ ${data.detail || 'Không tạo được tài khoản'}`);
+  }
+}
+
+async function adminChangeOwnPassword() {
+  const new_password = document.getElementById('admMyNewPass').value;
+  if (new_password.length < 6) return showToast('⚠️ Mật khẩu mới phải từ 6 ký tự trở lên.');
+  const res = await fetch('/api/admin/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: currentUser?.username || 'admin', new_password }),
+  });
+  const data = await res.json();
+  if (res.ok) {
+    document.getElementById('admMyNewPass').value = '';
+    showToast('✅ Đã cập nhật mật khẩu Admin thành công!');
+  } else {
+    showToast(`❌ ${data.detail || 'Lỗi đổi mật khẩu'}`);
   }
 }
