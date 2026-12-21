@@ -480,7 +480,11 @@ function renderResultsList() {
         <div class="video-col">
           <div class="rank-badge">🏆 Hạng #${idx + 1} · ${esc(item.platform)} ${viralBadge}</div>
           <div class="video-player-wrap">
-            <video controls preload="metadata" poster="${esc(item.thumbnail_url)}" src="${esc(item.video_url)}"></video>
+            ${item.video_url
+              ? `<video controls preload="metadata" poster="${esc(item.thumbnail_url)}" src="${esc(item.video_url)}"></video>`
+              : (item.embed_url
+                  ? `<iframe src="${esc(item.embed_url)}" style="width:100%;height:420px;border:0;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`
+                  : `<img src="${esc(item.thumbnail_url)}" style="width:100%;max-height:420px;object-fit:contain;" alt="Video" />`)}
           </div>
           ${statsLine ? `<div class="tech-tags"><span class="tag tag-pass">${statsLine}</span></div>` : ''}
           <div class="tech-tags">
@@ -490,8 +494,8 @@ function renderResultsList() {
             ${techChecksHtml}
           </div>
           <div class="video-links-row">
-            <a class="btn btn-outline btn-sm" href="${esc(item.video_url)}" download>⬇️ Tải video gốc</a>
-            ${item.webpage_url ? `<a class="btn btn-ghost btn-sm" href="${esc(item.webpage_url)}" target="_blank" rel="noopener">↗️ Mở nguồn gốc</a>` : ''}
+            ${item.video_url ? `<a class="btn btn-outline btn-sm" href="${esc(item.video_url)}" download>⬇️ Tải video gốc</a>` : ''}
+            ${item.webpage_url ? `<a class="btn btn-outline btn-sm" href="${esc(item.webpage_url)}" target="_blank" rel="noopener">↗️ Mở nguồn gốc</a>` : ''}
           </div>
         </div>
 
