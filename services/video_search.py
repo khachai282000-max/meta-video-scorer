@@ -1,11 +1,12 @@
 import os
+import random
 import re
 import uuid
 import html
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Any
+from typing import Callable, Dict, List, Optional, Any, Set
 
 import httpx
 import yt_dlp
@@ -25,29 +26,47 @@ def _search_tiktok_urls_via_web(
     query: str,
     limit: int = 16,
     trending_only: bool = True,
+    exclude_ids: Optional[Set[str]] = None,
 ) -> List[Dict[str, str]]:
-    """Discover real public TikTok /video/ URLs matching query via ddgs (google backend first)."""
+    """Discover fresh public TikTok /video/ URLs matching query via ddgs, skipping already-seen IDs."""
     from ddgs import DDGS
 
+    excluded = exclude_ids or set()
     found: List[Dict[str, str]] = []
     seen = set()
+
+    # Diverse Vietnamese commercial/fashion/review discovery angles so repeated searches keep finding NEW videos!
+    extra_angles = [
+        f'site:tiktok.com {query} review mẫu mới video',
+        f'site:tiktok.com {query} phối đồ outfit video',
+        f'site:tiktok.com {query} unbox haul video',
+        f'site:tiktok.com {query} xuhuong shop video',
+        f'site:tiktok.com {query} feedback siêu đẹp video',
+        f'site:tiktok.com {query} xuhuong video',
+        f'site:tiktok.com {query} viral video',
+        f'site:tiktok.com {query} 2026 video',
+        f'site:tiktok.com {query} bán chạy video',
+        f'site:tiktok.com {query} video',
+    ]
+    if excluded:
+        # When user searches the same topic again, shuffle fresh angles first so we immediately discover unseen videos!
+        random.shuffle(extra_angles)
+
     if trending_only:
-        attempts = [
-            (f'site:tiktok.com {query} review mẫu mới video', "google"),
-            (f'site:tiktok.com {query} xuhuong shop video', "google"),
-            (f'site:tiktok.com {query} xuhuong video', "google"),
-            (f'site:tiktok.com {query} viral video', "google"),
-            (f'site:tiktok.com {query} video', "google"),
+        attempts = [(q_expr, "google") for q_expr in extra_angles] + [
             (f'site:tiktok.com "/video/" {query}', "google"),
             (f'site:tiktok.com {query} video', "auto"),
         ]
     else:
         attempts = [
             (f'site:tiktok.com {query} review video', "google"),
+            (f'site:tiktok.com {query} phối đồ video', "google"),
             (f'site:tiktok.com {query} video', "google"),
             (f'site:tiktok.com "/video/" {query}', "google"),
             (f'site:tiktok.com {query} video', "auto"),
         ]
+        if excluded:
+            random.shuffle(attempts)
 
     for sq, backend in attempts:
         try:
@@ -56,24 +75,27 @@ def _search_tiktok_urls_via_web(
                     ddgs.text(
                         sq,
                         region="vn-vi",
-                        max_results=max(limit * 2, 14),
+                        max_results=max(limit * 2, 16),
                         backend=backend,
                     )
                 )
             for it in items:
                 href = (it.get("href") or "").strip()
-                m = re.search(r'(https?://(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9._-]+/video/\d+)', href)
+                m = re.search(r'(https?://(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9._-]+/video/(\d+))', href)
                 if m:
                     clean_url = m.group(1).replace("://m.tiktok.com/", "://www.tiktok.com/")
-                    if clean_url not in seen:
-                        seen.add(clean_url)
-                        found.append({
-                            "url": clean_url,
-                            "title": (it.get("title") or f"TikTok ({query})").replace(" | TikTok", "").strip(),
-                            "snippet": (it.get("body") or "").strip(),
-                        })
-                        if len(found) >= limit:
-                            return found
+                    vid_id = m.group(2)
+                    if vid_id in excluded or clean_url in excluded or clean_url in seen:
+                        continue
+                    seen.add(clean_url)
+                    found.append({
+                        "url": clean_url,
+                        "id": vid_id,
+                        "title": (it.get("title") or f"TikTok ({query})").replace(" | TikTok", "").strip(),
+                        "snippet": (it.get("body") or "").strip(),
+                    })
+                    if len(found) >= limit:
+                        return found
         except Exception:
             continue
     return found
@@ -149,28 +171,36 @@ def search_videos(
     max_duration: int = 120,
     trending_only: bool = True,
     min_views: int = 0,
+    exclude_ids: Optional[Set[str]] = None,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Search for videos matching `query` from selected source.
+    Search for fresh videos matching `query` from selected source, automatically skipping `exclude_ids`.
     When `trending_only=True`, scans a wider pool for viral metrics (views/likes/comments)
-    and returns the highest-performing videos meeting duration & view thresholds!
+    and returns the highest-performing unseen videos meeting duration & view thresholds!
     """
     query = query.strip()
     if not query:
         return []
 
+    excluded = set(exclude_ids or set())
     if progress_cb:
         mode_txt = "lên xu hướng (nhiều view nhất)" if trending_only else "nhanh"
-        progress_cb(f'Đang tìm video {mode_txt} cho chủ đề "{query}"...')
+        dedup_txt = f" (bỏ qua {len(excluded)} video đã chấm trước đó)" if excluded else ""
+        progress_cb(f'Đang tìm video MỚI {mode_txt} cho chủ đề "{query}"{dedup_txt}...')
 
     results: List[Dict[str, Any]] = []
 
     if source == "tiktok":
-        pool_size = max(max_results * 3, 10) if trending_only else max_results
+        pool_size = max(max_results * 3, 12) if trending_only else max(max_results * 2, 8)
         if progress_cb:
-            progress_cb(f'Đang quét danh sách video TikTok cho từ khóa "{query}"...')
-        tiktok_items = _search_tiktok_urls_via_web(query, limit=pool_size, trending_only=trending_only)
+            progress_cb(f'Đang quét nguồn video TikTok mới cho từ khóa "{query}"...')
+        tiktok_items = _search_tiktok_urls_via_web(
+            query,
+            limit=pool_size,
+            trending_only=trending_only,
+            exclude_ids=excluded,
+        )
 
         if tiktok_items and trending_only:
             if progress_cb:
@@ -236,17 +266,24 @@ def search_videos(
             progress_cb("Không tìm thấy đủ link TikTok trực tiếp, tự động chuyển sang tìm YouTube Shorts...")
 
     # YouTube Shorts / YouTube Short Videos via yt-dlp with native YouTube Short-Duration filter (sp=EgIYAQ==)
-    fetch_count = max(max_results * 5, 22)
+    fetch_count = max(max_results * 6, 28)
+    yt_variants = [query, f"{query} review", f"{query} mẫu mới", f"{query} phối đồ"]
+    if excluded:
+        # Rotate extra YouTube queries first on repeat searches so fresh Shorts appear!
+        tail = yt_variants[1:]
+        random.shuffle(tail)
+        yt_variants = [tail[0], query, *tail[1:]]
+
     if source == "youtube_all":
         search_urls = [
-            f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}&sp=EgIYAQ%3D%3D",
-            f"ytsearch{fetch_count}:{query}",
-        ]
+            f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(v)}&sp=EgIYAQ%3D%3D"
+            for v in yt_variants[:2]
+        ] + [f"ytsearch{fetch_count}:{query}"]
     else:
         search_urls = [
-            f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}&sp=EgIYAQ%3D%3D",
-            f"ytsearch{fetch_count}:{query} #shorts",
-        ]
+            f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(v)}&sp=EgIYAQ%3D%3D"
+            for v in yt_variants[:3]
+        ] + [f"ytsearch{fetch_count}:{query} #shorts"]
 
     ydl_opts = {
         "quiet": True,
@@ -258,15 +295,17 @@ def search_videos(
     }
 
     entries: List[Dict[str, Any]] = []
-    seen_ids = set()
+    seen_ids = set(excluded)
     for s_url in search_urls:
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(s_url, download=False)
                 if info and "entries" in info and info["entries"]:
                     for e in info["entries"]:
-                        if e and e.get("id") and e.get("id") not in seen_ids:
-                            seen_ids.add(e.get("id"))
+                        eid = str(e.get("id") or "") if e else ""
+                        eurl = (e.get("url") or e.get("webpage_url") or "") if e else ""
+                        if e and eid and eid not in seen_ids and eurl not in excluded:
+                            seen_ids.add(eid)
                             entries.append(e)
         except Exception as exc:
             if progress_cb:
