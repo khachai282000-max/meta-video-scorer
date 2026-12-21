@@ -353,6 +353,15 @@ def _resolve_model_for_provider(provider: str, model_id: str) -> str:
     return mid
 
 
+def _normalize_youtube_watch_url(url: str) -> str:
+    if not url:
+        return ""
+    m = re.search(r"(?:youtube\.com/shorts/|youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
+    if m:
+        return f"https://www.youtube.com/watch?v={m.group(1)}"
+    return ""
+
+
 def _score_video_with_gemini(
     video_path: Optional[Path],
     vision_images: List[Dict[str, str]],
@@ -361,8 +370,9 @@ def _score_video_with_gemini(
     api_key: str,
     model_id: str,
     transcript: str,
+    youtube_url: str = "",
 ) -> Dict[str, Any]:
-    """Call Google Gemini Interactions API (google-genai) with native MP4 video understanding!"""
+    """Call Google Gemini Interactions API (google-genai) with native MP4 OR direct YouTube URI!"""
     from google import genai
 
     chosen_model = _resolve_model_for_provider("gemini", model_id)
@@ -370,9 +380,19 @@ def _score_video_with_gemini(
 
     input_blocks: List[Dict[str, Any]] = [{"type": "text", "text": user_text}]
 
-    # Send native video directly when available and under 18 MB (typical Reels/TikTok are 1-8 MB)
     used_native_video = False
-    if video_path and video_path.exists():
+    used_youtube_uri = False
+    yt_watch = _normalize_youtube_watch_url(youtube_url)
+
+    # 1. Prefer direct YouTube URI when no local video file is present (zero cloud IP block!)
+    if yt_watch and (not video_path or not video_path.exists()):
+        input_blocks.append({
+            "type": "video",
+            "uri": yt_watch,
+        })
+        used_youtube_uri = True
+    # 2. Otherwise send local MP4 inline when under 18 MB
+    elif video_path and video_path.exists():
         size_mb = video_path.stat().st_size / (1024 * 1024)
         ext = video_path.suffix.lower()
         mime_map = {
@@ -393,7 +413,7 @@ def _score_video_with_gemini(
             })
             used_native_video = True
 
-    if not used_native_video:
+    if not used_native_video and not used_youtube_uri:
         for img in vision_images[:3]:
             data_url = img["data_url"]
             b64_part = data_url.split(",", 1)[1] if "," in data_url else data_url
@@ -418,7 +438,12 @@ def _score_video_with_gemini(
             if not text_out.strip():
                 raise RuntimeError("Gemini không trả về nội dung văn bản.")
             parsed = _extract_json_block(text_out)
-            label_model = f"{chosen_model} (Video gốc)" if used_native_video else chosen_model
+            if used_youtube_uri:
+                label_model = f"{chosen_model} (YouTube trực tiếp)"
+            elif used_native_video:
+                label_model = f"{chosen_model} (Video gốc)"
+            else:
+                label_model = chosen_model
             return _normalize_score_result(parsed, tech_info, label_model, transcript)
         except Exception as exc:
             last_err = exc
@@ -444,6 +469,7 @@ def score_video_with_meta_ai(
     model_id: str,
     custom_base_url: str = "",
     video_path: Optional[Path] = None,
+    youtube_url: str = "",
 ) -> Dict[str, Any]:
     """Call Gemini (native video) or Groq/Meta/OpenRouter Vision API to score against Meta Reels & Ads standards."""
     if not api_key:
@@ -491,6 +517,7 @@ def score_video_with_meta_ai(
             api_key=api_key,
             model_id=chosen_model,
             transcript=transcript,
+            youtube_url=youtube_url,
         )
 
     base_url = (custom_base_url.strip() if provider == "custom" else preset["base_url"]).rstrip("/")
