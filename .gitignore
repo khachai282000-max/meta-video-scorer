@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+data/config.json
+data/history.json
+downloads/
+*.zip
+.env

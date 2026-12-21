@@ -1,0 +1,751 @@
+import hashlib
+import hmac
+import json
+import os
+import shutil
+import threading
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from services.meta_scorer import (
+    PROVIDER_PRESETS,
+    build_technical_only_report,
+    generate_meta_post_content,
+    score_video_with_meta_ai,
+    transcribe_audio_groq,
+)
+from services.video_processor import (
+    extract_audio_mp3,
+    extract_frames_and_storyboards,
+    probe_video,
+)
+from services.video_search import download_video, search_videos
+
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+DOWNLOADS_DIR = BASE_DIR / "downloads"
+STATIC_DIR = BASE_DIR / "static"
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+
+CONFIG_FILE = DATA_DIR / "config.json"
+HISTORY_FILE = DATA_DIR / "history.json"
+
+app = FastAPI(title="Meta AI Video Finder & Scorer", version="1.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "meta-video-scorer-secret-key").encode("utf-8")
+
+
+def _make_auth_token(password: str) -> str:
+    return hmac.new(SESSION_SECRET, password.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+@app.middleware("http")
+async def optional_password_guard(request: Request, call_next):
+    """If APP_PASSWORD env var is set on Cloud, require simple cookie login before accessing the app."""
+    if not APP_PASSWORD:
+        return await call_next(request)
+    path = request.url.path
+    if path in {"/api/health", "/api/auth/login", "/api/auth/status"} or path.startswith("/static/"):
+        return await call_next(request)
+    token = request.cookies.get("mvs_auth", "")
+    if hmac.compare_digest(token, _make_auth_token(APP_PASSWORD)):
+        return await call_next(request)
+    if path.startswith("/api/"):
+        return JSONResponse({"detail": "Cần đăng nhập mật khẩu để sử dụng."}, status_code=401)
+    # Serve lightweight built-in Vietnamese login page
+    login_html = """<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Đăng nhập — Meta AI Video Scorer</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b14;color:#f1f5f9;font-family:'Segoe UI',sans-serif;}
+.box{width:92%;max-width:380px;background:#0f172a;border:1px solid rgba(148,163,184,.2);border-radius:16px;padding:26px;box-shadow:0 16px 40px rgba(0,0,0,.5);}
+h2{margin:0 0 8px;font-size:20px;}p{margin:0 0 16px;color:#94a3b8;font-size:13.5px;}
+input{width:100%;box-sizing:border-box;padding:11px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.25);background:#070b14;color:#fff;font-size:14px;margin-bottom:12px;}
+button{width:100%;padding:11px;border:none;border-radius:10px;background:linear-gradient(135deg,#3b82f6,#6366f1);color:#fff;font-weight:700;font-size:14.5px;cursor:pointer;}
+.err{color:#fca5a5;font-size:13px;margin-top:10px;min-height:18px;}</style></head>
+<body><div class="box"><h2>🔐 Meta AI Video Scorer</h2><p>Nhập mật khẩu truy cập ứng dụng của bạn:</p>
+<input id="pw" type="password" placeholder="Mật khẩu..." onkeydown="if(event.key==='Enter')login()"/>
+<button onclick="login()">Đăng nhập</button><div id="err" class="err"></div></div>
+<script>async function login(){const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('pw').value})});
+if(r.ok){location.reload();}else{document.getElementById('err').textContent='❌ Sai mật khẩu, thử lại nhé!';}}</script></body></html>"""
+    return HTMLResponse(login_html, status_code=200)
+
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/media", StaticFiles(directory=str(DOWNLOADS_DIR)), name="media")
+
+# In-memory job tracker
+JOBS: Dict[str, Dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
+
+
+def _load_config() -> Dict[str, Any]:
+    env_keys = {
+        "gemini": os.environ.get("GEMINI_API_KEY", "").strip(),
+        "groq": os.environ.get("GROQ_API_KEY", "").strip(),
+        "github_meta": os.environ.get("GITHUB_TOKEN", "").strip(),
+        "nvidia_meta": os.environ.get("NVIDIA_API_KEY", "").strip(),
+        "openrouter": os.environ.get("OPENROUTER_API_KEY", "").strip(),
+        "meta": os.environ.get("META_LLAMA_API_KEY", "").strip(),
+    }
+    env_keys = {k: v for k, v in env_keys.items() if v}
+
+    # Pick sensible default provider from env vars if running fresh on Cloud
+    default_prov = os.environ.get("DEFAULT_PROVIDER", "").strip()
+    if not default_prov:
+        for cand in ("github_meta", "nvidia_meta", "gemini", "groq", "openrouter", "meta"):
+            if cand in env_keys:
+                default_prov = cand
+                break
+        else:
+            default_prov = "gemini"
+
+    default_cfg: Dict[str, Any] = {
+        "provider": default_prov,
+        "api_key": env_keys.get(default_prov, ""),
+        "api_keys": dict(env_keys),
+        "model_id": PROVIDER_PRESETS.get(default_prov, PROVIDER_PRESETS["gemini"])["default_model"],
+        "custom_base_url": "",
+        "enable_whisper": True,
+    }
+    if CONFIG_FILE.exists():
+        try:
+            saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            default_cfg.update(saved)
+        except Exception:
+            pass
+    # Merge env keys as fallback so Cloud Secrets always work without saving secrets in git
+    api_keys = dict(env_keys)
+    api_keys.update({k: v for k, v in (default_cfg.get("api_keys") or {}).items() if v})
+    cur_prov = default_cfg.get("provider", default_prov)
+    if default_cfg.get("api_key") and cur_prov not in api_keys:
+        api_keys[cur_prov] = default_cfg["api_key"]
+    default_cfg["api_keys"] = api_keys
+    default_cfg["api_key"] = api_keys.get(cur_prov, default_cfg.get("api_key", ""))
+    return default_cfg
+
+
+def _save_config(cfg: Dict[str, Any]) -> None:
+    CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _load_history() -> List[Dict[str, Any]]:
+    if HISTORY_FILE.exists():
+        try:
+            return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    return []
+
+
+def _append_history(job_summary: Dict[str, Any]) -> None:
+    history = _load_history()
+    # Replace if same job_id exists, otherwise prepend
+    history = [h for h in history if h.get("job_id") != job_summary.get("job_id")]
+    history.insert(0, job_summary)
+    dropped = history[15:]
+    history = history[:15]
+    HISTORY_FILE.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Auto-clean oldest downloaded folders so free cloud storage stays lean
+    for old in dropped:
+        old_dir = DOWNLOADS_DIR / str(old.get("job_id") or "")
+        if old_dir.exists() and old_dir.is_dir():
+            shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def _to_media_url(path_str: str) -> str:
+    try:
+        rel = Path(path_str).resolve().relative_to(DOWNLOADS_DIR.resolve())
+        return "/media/" + rel.as_posix()
+    except Exception:
+        return ""
+
+
+def _update_job(job_id: str, **kwargs: Any) -> None:
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id].update(kwargs)
+
+
+def _append_log(job_id: str, msg: str) -> None:
+    ts = datetime.now().strftime("%H:%M:%S")
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id]["logs"].append(f"[{ts}] {msg}")
+            JOBS[job_id]["current_step"] = msg
+
+
+def _process_and_score_single_video(
+    job_id: str,
+    video_file: Path,
+    video_meta: Dict[str, Any],
+    query: str,
+    goal: str,
+    custom_caption: str,
+    cfg: Dict[str, Any],
+) -> Dict[str, Any]:
+    uid = video_meta.get("uid") or uuid.uuid4().hex[:10]
+    frames_dir = video_file.parent / f"{uid}_frames"
+
+    _append_log(job_id, f'Đang đo thông số kỹ thuật & tách khung hình: "{video_meta.get("title", "")[:45]}"...')
+    tech_info = probe_video(video_file)
+    frame_data = extract_frames_and_storyboards(
+        video_path=video_file,
+        frames_dir=frames_dir,
+        duration=tech_info.get("duration", 0.0),
+    )
+
+    # Extract audio & transcribe via Groq Whisper whenever a Groq key is saved (even when Meta Llama 4 does scoring!)
+    transcript = ""
+    api_key = (cfg.get("api_key") or "").strip()
+    provider = cfg.get("provider", "groq")
+    groq_whisper_key = ((cfg.get("api_keys") or {}).get("groq") or (api_key if provider == "groq" else "")).strip()
+    if tech_info.get("has_audio") and groq_whisper_key and provider != "gemini" and cfg.get("enable_whisper", True):
+        _append_log(job_id, "Đang tách âm thanh & chuyển lời thoại tiếng Việt bằng Whisper...")
+        audio_mp3 = frames_dir / "audio.mp3"
+        extracted_audio = extract_audio_mp3(video_file, audio_mp3)
+        if extracted_audio:
+            transcript = transcribe_audio_groq(
+                audio_path=extracted_audio,
+                api_key=groq_whisper_key,
+                base_url=PROVIDER_PRESETS["groq"]["base_url"],
+                whisper_model=PROVIDER_PRESETS["groq"]["whisper_model"],
+            )
+
+    if api_key:
+        provider_label = "Google Gemini (Video gốc .mp4)" if provider == "gemini" else f"Meta AI ({cfg.get('model_id')})"
+        _append_log(job_id, f"Đang gửi vào {provider_label} chấm điểm chuẩn Meta Reels/Ads...")
+        try:
+            score_result = score_video_with_meta_ai(
+                vision_images=frame_data["vision_images"],
+                tech_info=tech_info,
+                video_meta=video_meta,
+                query=query,
+                goal=goal,
+                custom_caption=custom_caption,
+                transcript=transcript,
+                provider=provider,
+                api_key=api_key,
+                model_id=cfg.get("model_id", ""),
+                custom_base_url=cfg.get("custom_base_url", ""),
+                video_path=video_file,
+            )
+        except Exception as exc:
+            _append_log(job_id, f"Lỗi gọi Meta AI API ({exc}) — chuyển sang báo cáo kỹ thuật.")
+            score_result = build_technical_only_report(
+                tech_info,
+                reason=f"Gọi Meta AI API gặp lỗi: {exc}. Kiểm tra lại API Key hoặc model trong phần Cài đặt.",
+            )
+    else:
+        score_result = build_technical_only_report(tech_info)
+
+    preview_urls = [
+        {"timestamp": f["timestamp"], "url": _to_media_url(f["path"])}
+        for f in frame_data.get("preview_frames", [])
+    ]
+
+    return {
+        "uid": uid,
+        "title": video_meta.get("title") or video_file.stem,
+        "platform": video_meta.get("platform") or "Upload",
+        "webpage_url": video_meta.get("webpage_url") or "",
+        "uploader": video_meta.get("uploader") or "",
+        "view_count": video_meta.get("view_count"),
+        "like_count": video_meta.get("like_count"),
+        "comment_count": video_meta.get("comment_count"),
+        "description": video_meta.get("description") or "",
+        "video_url": _to_media_url(str(video_file)),
+        "thumbnail_url": _to_media_url(frame_data.get("thumbnail_path", "")),
+        "preview_frames": preview_urls,
+        "tech_info": tech_info,
+        "score": score_result,
+    }
+
+
+def _run_search_and_score_job(
+    job_id: str,
+    query: str,
+    source: str,
+    count: int,
+    max_duration: int,
+    trending_only: bool,
+    min_views: int,
+    hunt_until_pass: bool,
+    max_scan: int,
+    goal: str,
+    custom_caption: str,
+    direct_urls: List[str],
+) -> None:
+    cfg = _load_config()
+    job_dir = DOWNLOADS_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        candidates: List[Dict[str, Any]] = []
+        if direct_urls:
+            hunt_until_pass = False
+            _append_log(job_id, f"Chuẩn bị tải và chấm {len(direct_urls)} đường link video trực tiếp...")
+            for idx, u in enumerate(direct_urls):
+                candidates.append({
+                    "id": f"url_{idx+1}",
+                    "title": f"Video #{idx+1}",
+                    "url": u,
+                    "webpage_url": u,
+                    "platform": "Link trực tiếp",
+                })
+        else:
+            # In Hunt-Until-Pass mode, pull a larger pool of candidates (up to max_scan) so we can keep hunting until we find `count` PASSING videos!
+            fetch_limit = max(max_scan, count * 3) if hunt_until_pass else count
+            candidates = search_videos(
+                query=query,
+                source=source,
+                max_results=fetch_limit,
+                max_duration=max_duration,
+                trending_only=trending_only,
+                min_views=min_views,
+                progress_cb=lambda m: _append_log(job_id, m),
+            )
+            # If still fewer candidates than max_scan on TikTok in hunt mode, top up with YouTube Shorts backup pool
+            if hunt_until_pass and source == "tiktok" and len(candidates) < max_scan:
+                extra_needed = max_scan - len(candidates)
+                _append_log(job_id, f"Bổ sung thêm {extra_needed} ứng viên dự phòng từ YouTube Shorts phòng trường hợp cần săn thêm...")
+                yt_backup = search_videos(
+                    query=query,
+                    source="youtube_shorts",
+                    max_results=extra_needed,
+                    max_duration=max_duration,
+                    trending_only=trending_only,
+                    min_views=0,
+                )
+                candidates.extend(yt_backup)
+
+        if not candidates:
+            _update_job(
+                job_id,
+                status="failed",
+                error="Không tìm thấy video phù hợp với từ khóa này. Hãy thử từ khóa ngắn gọn hơn hoặc đổi nguồn tìm kiếm.",
+            )
+            return
+
+        target_pass = count if hunt_until_pass else 0
+        scan_cap = min(len(candidates), max_scan) if hunt_until_pass else len(candidates)
+        candidates = candidates[:scan_cap]
+
+        _update_job(
+            job_id,
+            total_videos=len(candidates),
+            target_pass=target_pass,
+            passed_videos=0,
+            hunt_until_pass=hunt_until_pass,
+        )
+        if hunt_until_pass:
+            _append_log(
+                job_id,
+                f"🎯 Chế độ Săn Đạt Chuẩn: Đã gom {len(candidates)} ứng viên. Sẽ chấm lần lượt và dừng ngay khi tìm đủ {target_pass} video ✅ ĐẠT CHUẨN!",
+            )
+        else:
+            _append_log(job_id, f"Tìm thấy {len(candidates)} video. Bắt đầu tải & chấm điểm từng video...")
+
+        results: List[Dict[str, Any]] = []
+        passed_count = 0
+        for idx, cand in enumerate(candidates, start=1):
+            _update_job(job_id, processed_videos=idx - 1)
+            _append_log(job_id, f"[{idx}/{len(candidates)}] Đang tải video ({cand.get('platform', '')}): {cand.get('title', '')[:50]}")
+            try:
+                dl_meta = download_video(
+                    url=cand["url"],
+                    output_dir=job_dir,
+                    video_uid=f"v{idx:02d}_{uuid.uuid4().hex[:6]}",
+                )
+                for k in ("view_count", "like_count", "comment_count"):
+                    if not dl_meta.get(k) and cand.get(k):
+                        dl_meta[k] = cand[k]
+
+                item_result = _process_and_score_single_video(
+                    job_id=job_id,
+                    video_file=Path(dl_meta["file_path"]),
+                    video_meta=dl_meta,
+                    query=query,
+                    goal=goal,
+                    custom_caption=custom_caption,
+                    cfg=cfg,
+                )
+                results.append(item_result)
+                verdict = item_result["score"].get("verdict")
+                sc_val = item_result["score"].get("overall_score", 0)
+                if verdict == "ĐẠT CHUẨN":
+                    passed_count += 1
+                    _append_log(job_id, f"✅ TÌM THẤY VIDEO ĐẠT CHUẨN ({sc_val}/100)! Đã đạt {passed_count}/{target_pass if hunt_until_pass else len(candidates)}.")
+                elif hunt_until_pass:
+                    _append_log(job_id, f"⏭️ Video đạt {sc_val}/100 ({verdict}) — tiếp tục săn video tiếp theo...")
+
+                # Sort ĐẠT CHUẨN first, then AI-scored, then highest score!
+                verdict_rank = {"ĐẠT CHUẨN": 3, "CẦN CHỈNH SỬA": 2, "KHÔNG ĐẠT": 1}
+                results.sort(
+                    key=lambda r: (
+                        verdict_rank.get(r["score"].get("verdict", ""), 0),
+                        1 if r["score"].get("mode") == "meta_llama_ai" else 0,
+                        r["score"]["overall_score"],
+                    ),
+                    reverse=True,
+                )
+                _update_job(job_id, results=list(results), processed_videos=idx, passed_videos=passed_count)
+
+                # Stop immediately as soon as target passing videos are found!
+                if hunt_until_pass and passed_count >= target_pass:
+                    _append_log(
+                        job_id,
+                        f"🏆 Đã săn đủ {passed_count}/{target_pass} video ĐẠT CHUẨN Meta sau khi quét {idx} ứng viên! Dừng sớm để tiết kiệm token.",
+                    )
+                    break
+            except Exception as exc:
+                _append_log(job_id, f"[{idx}/{len(candidates)}] Bỏ qua video lỗi: {str(exc)[:140]}")
+                _update_job(job_id, processed_videos=idx)
+
+        if not results:
+            _update_job(
+                job_id,
+                status="failed",
+                error="Không tải hoặc xử lý được video nào thành công. Hãy thử lại với từ khóa khác hoặc tải trực tiếp file video lên.",
+            )
+            return
+
+        if hunt_until_pass and passed_count < target_pass:
+            _append_log(
+                job_id,
+                f"Hoàn tất quét {len(results)} ứng viên — tìm được {passed_count}/{target_pass} video ĐẠT CHUẨN (đã xếp video điểm cao nhất lên đầu). Bạn có thể tăng 'Giới hạn quét tối đa' hoặc đổi từ khóa chi tiết hơn.",
+            )
+        else:
+            _append_log(
+                job_id,
+                f"Hoàn tất! Đã chấm {len(results)} video — {passed_count} video ✅ ĐẠT CHUẨN Meta.",
+            )
+        _update_job(job_id, status="done", completed_at=datetime.now().isoformat(), passed_videos=passed_count)
+
+        with JOBS_LOCK:
+            snapshot = dict(JOBS[job_id])
+        _append_history(snapshot)
+
+    except Exception as exc:
+        _append_log(job_id, f"Lỗi hệ thống: {exc}")
+        _update_job(job_id, status="failed", error=str(exc))
+
+
+class SearchScoreRequest(BaseModel):
+    query: str = ""
+    source: str = "tiktok"
+    count: int = 2
+    max_duration: int = 90
+    trending_only: bool = True
+    min_views: int = 0
+    hunt_until_pass: bool = True
+    max_scan: int = 6
+    goal: str = "both"
+    custom_caption: str = ""
+    direct_urls: List[str] = []
+
+
+class SettingsUpdate(BaseModel):
+    provider: str = "groq"
+    api_key: str = ""
+    model_id: str = ""
+    custom_base_url: str = ""
+    enable_whisper: bool = True
+
+
+class LoginRequest(BaseModel):
+    password: str = ""
+
+
+@app.get("/api/health")
+def health_check():
+    return {"status": "ok", "version": "1.1.0"}
+
+
+@app.post("/api/auth/login")
+def auth_login(req: LoginRequest):
+    if not APP_PASSWORD or hmac.compare_digest(req.password, APP_PASSWORD):
+        resp = JSONResponse({"ok": True})
+        if APP_PASSWORD:
+            resp.set_cookie("mvs_auth", _make_auth_token(APP_PASSWORD), httponly=True, samesite="lax", max_age=86400 * 30)
+        return resp
+    raise HTTPException(status_code=401, detail="Sai mật khẩu")
+
+
+@app.get("/")
+def index():
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/api/settings")
+def get_settings():
+    cfg = _load_config()
+    cur_prov = cfg.get("provider", "groq")
+    api_keys = cfg.get("api_keys") or {}
+    masked_by_provider: Dict[str, str] = {}
+    for p_name, k_val in api_keys.items():
+        if k_val:
+            masked_by_provider[p_name] = (k_val[:6] + "..." + k_val[-4:]) if len(k_val) > 12 else "****"
+    raw_key = api_keys.get(cur_prov, "")
+    return {
+        "provider": cur_prov,
+        "has_api_key": bool(raw_key),
+        "api_key_masked": masked_by_provider.get(cur_prov, ""),
+        "saved_providers": masked_by_provider,
+        "model_id": cfg.get("model_id", PROVIDER_PRESETS.get(cur_prov, PROVIDER_PRESETS["groq"])["default_model"]),
+        "custom_base_url": cfg.get("custom_base_url", ""),
+        "enable_whisper": cfg.get("enable_whisper", True),
+        "presets": PROVIDER_PRESETS,
+    }
+
+
+@app.post("/api/settings")
+def update_settings(req: SettingsUpdate):
+    cfg = _load_config()
+    api_keys = dict(cfg.get("api_keys") or {})
+    cfg["provider"] = req.provider
+    # Store API key per provider so switching between Gemini & Groq never erases the other key!
+    if req.api_key == "__CLEAR__":
+        api_keys.pop(req.provider, None)
+    elif req.api_key.strip():
+        api_keys[req.provider] = req.api_key.strip()
+    cfg["api_keys"] = api_keys
+    cfg["api_key"] = api_keys.get(req.provider, "")
+    preset = PROVIDER_PRESETS.get(req.provider, PROVIDER_PRESETS["groq"])
+    cfg["model_id"] = req.model_id.strip() or preset["default_model"]
+    cfg["custom_base_url"] = req.custom_base_url.strip()
+    cfg["enable_whisper"] = req.enable_whisper
+    _save_config(cfg)
+    return {"ok": True, "has_api_key": bool(cfg.get("api_key"))}
+
+
+@app.post("/api/jobs/search")
+def start_search_job(req: SearchScoreRequest):
+    direct_urls = [u.strip() for u in req.direct_urls if u.strip()]
+    if not req.query.strip() and not direct_urls:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập từ khóa tìm video hoặc dán đường link video.")
+
+    count = max(1, min(10, req.count))
+    max_scan = max(count, min(15, req.max_scan))
+    job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:5]}"
+    job_obj = {
+        "job_id": job_id,
+        "type": "direct_urls" if direct_urls else "search",
+        "query": req.query.strip() or f"{len(direct_urls)} link video",
+        "source": req.source,
+        "goal": req.goal,
+        "hunt_until_pass": req.hunt_until_pass and not direct_urls,
+        "target_pass": count if (req.hunt_until_pass and not direct_urls) else 0,
+        "passed_videos": 0,
+        "status": "running",
+        "current_step": "Khởi tạo tác vụ...",
+        "total_videos": len(direct_urls) if direct_urls else (max_scan if req.hunt_until_pass else count),
+        "processed_videos": 0,
+        "logs": [],
+        "results": [],
+        "error": "",
+        "created_at": datetime.now().isoformat(),
+    }
+    with JOBS_LOCK:
+        JOBS[job_id] = job_obj
+
+    t = threading.Thread(
+        target=_run_search_and_score_job,
+        args=(
+            job_id,
+            req.query.strip(),
+            req.source,
+            count,
+            req.max_duration,
+            req.trending_only,
+            req.min_views,
+            req.hunt_until_pass,
+            max_scan,
+            req.goal,
+            req.custom_caption.strip(),
+            direct_urls,
+        ),
+        daemon=True,
+    )
+    t.start()
+    return {"job_id": job_id}
+
+
+@app.post("/api/jobs/upload")
+async def upload_and_score(
+    file: UploadFile = File(...),
+    query: str = Form(""),
+    goal: str = Form("both"),
+    custom_caption: str = Form(""),
+):
+    ext = Path(file.filename or "video.mp4").suffix.lower()
+    if ext not in {".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi"}:
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ file video (.mp4, .mov, .webm, .mkv, .avi).")
+
+    job_id = f"up_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:5]}"
+    job_dir = DOWNLOADS_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    uid = f"upload_{uuid.uuid4().hex[:6]}"
+    saved_path = job_dir / f"{uid}{ext}"
+
+    with open(saved_path, "wb") as out_f:
+        shutil.copyfileobj(file.file, out_f)
+
+    job_obj = {
+        "job_id": job_id,
+        "type": "upload",
+        "query": query.strip() or (file.filename or "Video tải lên"),
+        "source": "upload",
+        "goal": goal,
+        "status": "running",
+        "current_step": "Đã nhận video tải lên, bắt đầu phân tích...",
+        "total_videos": 1,
+        "processed_videos": 0,
+        "logs": [],
+        "results": [],
+        "error": "",
+        "created_at": datetime.now().isoformat(),
+    }
+    with JOBS_LOCK:
+        JOBS[job_id] = job_obj
+
+    def _worker():
+        cfg = _load_config()
+        try:
+            meta = {
+                "uid": uid,
+                "title": file.filename or "Video tải lên",
+                "platform": "Upload từ máy",
+                "webpage_url": "",
+                "uploader": "Bạn",
+                "description": custom_caption,
+            }
+            res = _process_and_score_single_video(
+                job_id=job_id,
+                video_file=saved_path,
+                video_meta=meta,
+                query=query.strip(),
+                goal=goal,
+                custom_caption=custom_caption.strip(),
+                cfg=cfg,
+            )
+            _update_job(
+                job_id,
+                results=[res],
+                processed_videos=1,
+                status="done",
+                current_step="Hoàn tất chấm điểm video!",
+                completed_at=datetime.now().isoformat(),
+            )
+            with JOBS_LOCK:
+                snapshot = dict(JOBS[job_id])
+            _append_history(snapshot)
+        except Exception as exc:
+            _append_log(job_id, f"Lỗi phân tích video: {exc}")
+            _update_job(job_id, status="failed", error=str(exc))
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": job_id}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job_status(job_id: str):
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            return JOBS[job_id]
+    # Also check saved history
+    for item in _load_history():
+        if item.get("job_id") == job_id:
+            return item
+    raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ này.")
+
+
+class ContentGenerateRequest(BaseModel):
+    topic: str = ""
+    title: str = ""
+    transcript: str = ""
+    strengths: List[str] = []
+    price_offer: str = ""
+    shop_cta: str = ""
+    style: str = "ads_convert"
+
+
+@app.post("/api/content/generate")
+def generate_content_endpoint(req: ContentGenerateRequest):
+    cfg = _load_config()
+    cur_prov = cfg.get("provider", "gemini")
+    api_keys = cfg.get("api_keys") or {}
+
+    # Try active provider first; automatically fallback to another saved key if rate-limited!
+    order = [cur_prov] + [
+        p for p in ("github_meta", "nvidia_meta", "meta", "openrouter", "gemini", "groq")
+        if p != cur_prov and api_keys.get(p)
+    ]
+    last_err = None
+    for prov in order:
+        key = (api_keys.get(prov) or "").strip()
+        if not key:
+            continue
+        model_id = cfg.get("model_id", "") if prov == cur_prov else PROVIDER_PRESETS.get(prov, {}).get("default_model", "")
+        try:
+            return generate_meta_post_content(
+                topic=req.topic,
+                title=req.title,
+                transcript=req.transcript,
+                strengths=req.strengths,
+                price_offer=req.price_offer,
+                shop_cta=req.shop_cta,
+                style=req.style,
+                provider=prov,
+                api_key=key,
+                model_id=model_id,
+                custom_base_url=cfg.get("custom_base_url", ""),
+            )
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    if last_err:
+        raise HTTPException(status_code=502, detail=f"Không tạo được content: {last_err}")
+    raise HTTPException(status_code=400, detail="Chưa có API Key trong phần Cài đặt Meta AI.")
+
+
+@app.get("/api/history")
+def get_history():
+    return _load_history()
+
+
+@app.delete("/api/history/{job_id}")
+def delete_history(job_id: str):
+    history = [h for h in _load_history() if h.get("job_id") != job_id]
+    HISTORY_FILE.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+    job_dir = DOWNLOADS_DIR / job_id
+    if job_dir.exists():
+        shutil.rmtree(job_dir, ignore_errors=True)
+    return {"ok": True}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.environ.get("PORT", "7860" if os.environ.get("SPACE_ID") else "8765"))
+    host = "0.0.0.0" if (os.environ.get("PORT") or os.environ.get("SPACE_ID")) else "127.0.0.1"
+    uvicorn.run("app:app", host=host, port=port, reload=False)
