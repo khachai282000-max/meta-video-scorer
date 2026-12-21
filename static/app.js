@@ -481,9 +481,9 @@ function renderResultsList() {
           <div class="rank-badge">🏆 Hạng #${idx + 1} · ${esc(item.platform)} ${viralBadge}</div>
           <div class="video-player-wrap">
             ${item.video_url
-              ? `<video controls preload="metadata" poster="${esc(item.thumbnail_url)}" src="${esc(item.video_url)}"></video>`
+              ? `<video controls playsinline preload="metadata" poster="${esc(item.thumbnail_url)}" src="${esc(item.video_url)}"></video>`
               : (item.embed_url
-                  ? `<iframe src="${esc(item.embed_url)}" style="width:100%;height:420px;border:0;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`
+                  ? `<iframe src="${esc(item.embed_url.replace('youtube.com/embed/', 'youtube-nocookie.com/embed/'))}?rel=0&playsinline=1" style="width:100%;height:420px;border:0;border-radius:12px;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>`
                   : `<img src="${esc(item.thumbnail_url)}" style="width:100%;max-height:420px;object-fit:contain;" alt="Video" />`)}
           </div>
           ${statsLine ? `<div class="tech-tags"><span class="tag tag-pass">${statsLine}</span></div>` : ''}
