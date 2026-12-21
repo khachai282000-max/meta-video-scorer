@@ -1,8 +1,9 @@
 FROM python:3.12-slim
 
-# Install ffmpeg and clean apt cache
+# Install ffmpeg + nodejs (for yt-dlp YouTube player extraction on Linux cloud)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    nodejs \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
