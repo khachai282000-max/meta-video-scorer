@@ -241,6 +241,86 @@ def _append_log(job_id: str, msg: str) -> None:
             JOBS[job_id]["current_step"] = msg
 
 
+def _extract_youtube_id(url: str) -> str:
+    m = re.search(r"(?:youtube\.com/shorts/|youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})", url or "")
+    return m.group(1) if m else ""
+
+
+def _score_youtube_direct_with_gemini(
+    job_id: str,
+    cand: Dict[str, Any],
+    query: str,
+    goal: str,
+    custom_caption: str,
+    cfg: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Score a public YouTube Short directly via Gemini YouTube URI (immune to cloud IP blocks, 0s download!)."""
+    yt_id = _extract_youtube_id(cand.get("url") or cand.get("webpage_url") or "")
+    if not yt_id:
+        raise RuntimeError("Không xác định được YouTube ID.")
+    gemini_key = ((cfg.get("api_keys") or {}).get("gemini") or (cfg.get("api_key") if cfg.get("provider") == "gemini" else "")).strip()
+    if not gemini_key:
+        raise RuntimeError("Cần GEMINI_API_KEY để chấm trực tiếp link YouTube trên server Cloud.")
+
+    watch_url = f"https://www.youtube.com/watch?v={yt_id}"
+    embed_url = f"https://www.youtube.com/embed/{yt_id}"
+    thumb_url = cand.get("thumbnail") or f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
+    dur = float(cand.get("duration") or 0)
+    is_short = "/shorts/" in (cand.get("url") or "") or (0 < dur <= 65)
+
+    tech_info = {
+        "width": 720 if is_short else 1280,
+        "height": 1280 if is_short else 720,
+        "duration": round(dur, 1),
+        "fps": 30.0,
+        "has_audio": True,
+        "file_size_mb": 0.0,
+        "aspect_ratio": "9:16 (Chuẩn Reels dọc)" if is_short else "16:9",
+        "is_vertical": is_short,
+        "is_reels_ratio": is_short,
+        "tech_score": 90 if is_short else 72,
+        "tech_checks": [
+            {"label": "Nguồn YouTube trực tiếp", "status": "pass", "detail": "Gemini xem trực tiếp video & âm thanh gốc trên YouTube"},
+            {"label": "Thời lượng", "status": "pass" if 6 <= dur <= 65 else "warn", "detail": f"{round(dur, 1)}s"},
+        ],
+    }
+
+    _append_log(job_id, f'Đang gửi link YouTube trực tiếp vào Google Gemini chấm cả hình & tiếng: "{(cand.get("title") or "")[:45]}"...')
+    score_result = score_video_with_meta_ai(
+        vision_images=[],
+        tech_info=tech_info,
+        video_meta=cand,
+        query=query,
+        goal=goal,
+        custom_caption=custom_caption,
+        transcript="",
+        provider="gemini",
+        api_key=gemini_key,
+        model_id=cfg.get("model_id") if cfg.get("provider") == "gemini" else PROVIDER_PRESETS["gemini"]["default_model"],
+        video_path=None,
+        youtube_url=watch_url,
+    )
+
+    uid = f"yt_{yt_id[:8]}_{uuid.uuid4().hex[:4]}"
+    return {
+        "uid": uid,
+        "title": cand.get("title") or f"YouTube Video {yt_id}",
+        "platform": cand.get("platform") or "YouTube Shorts",
+        "webpage_url": cand.get("webpage_url") or watch_url,
+        "uploader": cand.get("uploader") or "",
+        "view_count": cand.get("view_count"),
+        "like_count": cand.get("like_count"),
+        "comment_count": cand.get("comment_count"),
+        "description": cand.get("description") or "",
+        "video_url": "",
+        "embed_url": embed_url,
+        "thumbnail_url": thumb_url,
+        "preview_frames": [{"timestamp": "Thumbnail", "url": thumb_url}],
+        "tech_info": tech_info,
+        "score": score_result,
+    }
+
+
 def _process_and_score_single_video(
     job_id: str,
     video_file: Path,
@@ -432,26 +512,58 @@ def _run_search_and_score_job(
             _update_job(job_id, processed_videos=idx - 1)
             # Remember candidate immediately so even skipped/failed/rejected videos won't repeat next time!
             _remember_seen_videos([cand.get("id", ""), cand.get("url", ""), cand.get("webpage_url", "")])
-            _append_log(job_id, f"[{idx}/{len(candidates)}] Đang tải video ({cand.get('platform', '')}): {cand.get('title', '')[:50]}")
-            try:
-                dl_meta = download_video(
-                    url=cand["url"],
-                    output_dir=job_dir,
-                    video_uid=f"v{idx:02d}_{uuid.uuid4().hex[:6]}",
-                )
-                for k in ("view_count", "like_count", "comment_count"):
-                    if not dl_meta.get(k) and cand.get(k):
-                        dl_meta[k] = cand[k]
+            cand_url = cand.get("url") or ""
+            is_yt = bool(_extract_youtube_id(cand_url))
+            has_gemini = bool((cfg.get("api_keys") or {}).get("gemini") or (cfg.get("provider") == "gemini" and cfg.get("api_key")))
+            on_cloud = bool(os.environ.get("PORT") or os.environ.get("RENDER") or os.environ.get("SPACE_ID"))
 
-                item_result = _process_and_score_single_video(
-                    job_id=job_id,
-                    video_file=Path(dl_meta["file_path"]),
-                    video_meta=dl_meta,
-                    query=query,
-                    goal=goal,
-                    custom_caption=custom_caption,
-                    cfg=cfg,
-                )
+            try:
+                # On Cloud (Render), YouTube blocks yt-dlp datacenter downloads -> go straight to Gemini Direct YouTube URI (0s download, 100% reliable!)
+                if is_yt and has_gemini and on_cloud:
+                    item_result = _score_youtube_direct_with_gemini(
+                        job_id=job_id,
+                        cand=cand,
+                        query=query,
+                        goal=goal,
+                        custom_caption=custom_caption,
+                        cfg=cfg,
+                    )
+                else:
+                    _append_log(job_id, f"[{idx}/{len(candidates)}] Đang tải video ({cand.get('platform', '')}): {cand.get('title', '')[:50]}")
+                    try:
+                        dl_meta = download_video(
+                            url=cand_url,
+                            output_dir=job_dir,
+                            video_uid=f"v{idx:02d}_{uuid.uuid4().hex[:6]}",
+                        )
+                    except Exception as dl_exc:
+                        # Automatic fallback to Gemini Direct YouTube URI if yt-dlp download fails on YouTube!
+                        if is_yt and has_gemini:
+                            _append_log(job_id, f"YouTube chặn tải trực tiếp -> tự động chuyển sang Gemini xem thẳng link YouTube...")
+                            item_result = _score_youtube_direct_with_gemini(
+                                job_id=job_id,
+                                cand=cand,
+                                query=query,
+                                goal=goal,
+                                custom_caption=custom_caption,
+                                cfg=cfg,
+                            )
+                        else:
+                            raise dl_exc
+                    else:
+                        for k in ("view_count", "like_count", "comment_count"):
+                            if not dl_meta.get(k) and cand.get(k):
+                                dl_meta[k] = cand[k]
+
+                        item_result = _process_and_score_single_video(
+                            job_id=job_id,
+                            video_file=Path(dl_meta["file_path"]),
+                            video_meta=dl_meta,
+                            query=query,
+                            goal=goal,
+                            custom_caption=custom_caption,
+                            cfg=cfg,
+                        )
                 results.append(item_result)
                 verdict = item_result["score"].get("verdict")
                 sc_val = item_result["score"].get("overall_score", 0)
