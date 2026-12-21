@@ -198,6 +198,13 @@
               <option value="180">Dưới 3 phút</option>
             </select>
           </div>
+          <div class="field">
+            <label for="searchSkipSeen">Chống lặp video cũ</label>
+            <select id="searchSkipSeen" class="input">
+              <option value="true" selected>✨ Chỉ tìm video MỚI (không lặp lại)</option>
+              <option value="false">🔄 Cho phép quét lại video đã chấm</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -431,7 +438,10 @@
     <div class="modal-box modal-lg">
       <div class="modal-header">
         <h3>📜 Lịch sử tìm &amp; chấm điểm video</h3>
-        <button class="icon-close" onclick="closeHistoryModal()">✕</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn btn-outline btn-sm" onclick="clearSeenMemory()">🧹 Xóa bộ nhớ chống lặp</button>
+          <button class="icon-close" onclick="closeHistoryModal()">✕</button>
+        </div>
       </div>
       <div id="historyList" class="modal-body history-list">
         <div class="empty-state">Đang tải lịch sử...</div>

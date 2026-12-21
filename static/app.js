@@ -171,6 +171,7 @@ async function startSearchJob() {
     min_views: parseInt(document.getElementById('searchMinViews').value, 10) || 0,
     hunt_until_pass: huntUntilPass,
     max_scan: parseInt(document.getElementById('searchMaxScan').value, 10) || 8,
+    skip_seen: document.getElementById('searchSkipSeen')?.value !== 'false',
     goal: document.getElementById('searchGoal').value,
     direct_urls: [],
   };
@@ -666,6 +667,13 @@ async function deleteHistoryJob(jobId) {
   await fetch(`/api/history/${jobId}`, { method: 'DELETE' });
   openHistoryModal();
   showToast('🗑️ Đã xóa mục lịch sử.');
+}
+
+async function clearSeenMemory() {
+  const res = await fetch('/api/seen/clear', { method: 'POST' });
+  if (res.ok) {
+    showToast('🧹 Đã xóa bộ nhớ chống lặp — lần tìm tới sẽ quét mới lại từ đầu!');
+  }
 }
 
 
