@@ -1,0 +1,418 @@
+import os
+import re
+import uuid
+import html
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Any
+
+import httpx
+import yt_dlp
+import imageio_ffmpeg
+
+
+def get_ffmpeg_exe() -> str:
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def _sanitize_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/*?:"<>|\r\n\t]+', "_", name or "video")
+    return cleaned[:60].strip(" _") or "video"
+
+
+def _search_tiktok_urls_via_web(
+    query: str,
+    limit: int = 16,
+    trending_only: bool = True,
+) -> List[Dict[str, str]]:
+    """Discover real public TikTok /video/ URLs matching query via ddgs (google backend first)."""
+    from ddgs import DDGS
+
+    found: List[Dict[str, str]] = []
+    seen = set()
+    if trending_only:
+        attempts = [
+            (f'site:tiktok.com {query} review mẫu mới video', "google"),
+            (f'site:tiktok.com {query} xuhuong shop video', "google"),
+            (f'site:tiktok.com {query} xuhuong video', "google"),
+            (f'site:tiktok.com {query} viral video', "google"),
+            (f'site:tiktok.com {query} video', "google"),
+            (f'site:tiktok.com "/video/" {query}', "google"),
+            (f'site:tiktok.com {query} video', "auto"),
+        ]
+    else:
+        attempts = [
+            (f'site:tiktok.com {query} review video', "google"),
+            (f'site:tiktok.com {query} video', "google"),
+            (f'site:tiktok.com "/video/" {query}', "google"),
+            (f'site:tiktok.com {query} video', "auto"),
+        ]
+
+    for sq, backend in attempts:
+        try:
+            with DDGS() as ddgs:
+                items = list(
+                    ddgs.text(
+                        sq,
+                        region="vn-vi",
+                        max_results=max(limit * 2, 14),
+                        backend=backend,
+                    )
+                )
+            for it in items:
+                href = (it.get("href") or "").strip()
+                m = re.search(r'(https?://(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9._-]+/video/\d+)', href)
+                if m:
+                    clean_url = m.group(1).replace("://m.tiktok.com/", "://www.tiktok.com/")
+                    if clean_url not in seen:
+                        seen.add(clean_url)
+                        found.append({
+                            "url": clean_url,
+                            "title": (it.get("title") or f"TikTok ({query})").replace(" | TikTok", "").strip(),
+                            "snippet": (it.get("body") or "").strip(),
+                        })
+                        if len(found) >= limit:
+                            return found
+        except Exception:
+            continue
+    return found
+
+
+def _compute_relevance(text: str, query: str) -> float:
+    """Compute keyword overlap score (0.0 - 1.0) so on-topic product videos rank above random viral memes."""
+    norm_text = (text or "").lower()
+    tokens = [t for t in re.split(r"\s+", (query or "").lower().strip()) if len(t) >= 2]
+    if not tokens:
+        return 1.0
+    hits = sum(1 for t in tokens if t in norm_text)
+    return hits / len(tokens)
+
+
+def _probe_tiktok_viral_meta(item: Dict[str, str], query: str = "") -> Optional[Dict[str, Any]]:
+    """Fast metadata-only lookup (download=False) to get views, likes, comments, duration & relevance."""
+    url = item["url"]
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "socket_timeout": 12,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if not info:
+            return None
+        views = int(info.get("view_count") or 0)
+        likes = int(info.get("like_count") or 0)
+        comments = int(info.get("comment_count") or 0)
+        reposts = int(info.get("repost_count") or 0)
+        duration = info.get("duration")
+        title = info.get("title") or item.get("title") or "TikTok Video"
+        desc = info.get("description") or item.get("snippet", "")
+        combined_text = f"{title} {desc} {item.get('title', '')}"
+        relevance = _compute_relevance(combined_text, query)
+        # Penalize CapCut template / non-product memes when hunting product videos
+        low_title = title.lower()
+        meme_penalty = 0.25 if ("#capcut" in low_title and relevance < 0.4) else 1.0
+
+        # Composite viral + relevance score: on-topic viral videos always rise to the top!
+        engagement_bonus = (likes * 4) + (comments * 20) + (reposts * 30)
+        raw_viral = max(views + engagement_bonus, 500)
+        viral_score = raw_viral * (0.35 + 1.65 * relevance) * meme_penalty
+
+        vid_id = re.search(r'/video/(\d+)', url)
+        return {
+            "id": str(info.get("id") or (vid_id.group(1) if vid_id else uuid.uuid4().hex[:10])),
+            "title": title,
+            "url": url,
+            "webpage_url": info.get("webpage_url") or url,
+            "duration": duration,
+            "view_count": views,
+            "like_count": likes,
+            "comment_count": comments,
+            "relevance": round(relevance, 2),
+            "viral_score": viral_score,
+            "uploader": info.get("uploader") or info.get("creator") or "",
+            "description": desc,
+            "thumbnail": info.get("thumbnail") or "",
+            "platform": "TikTok",
+        }
+    except Exception:
+        return None
+
+
+def search_videos(
+    query: str,
+    source: str = "tiktok",
+    max_results: int = 5,
+    max_duration: int = 120,
+    trending_only: bool = True,
+    min_views: int = 0,
+    progress_cb: Optional[Callable[[str], None]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Search for videos matching `query` from selected source.
+    When `trending_only=True`, scans a wider pool for viral metrics (views/likes/comments)
+    and returns the highest-performing videos meeting duration & view thresholds!
+    """
+    query = query.strip()
+    if not query:
+        return []
+
+    if progress_cb:
+        mode_txt = "lên xu hướng (nhiều view nhất)" if trending_only else "nhanh"
+        progress_cb(f'Đang tìm video {mode_txt} cho chủ đề "{query}"...')
+
+    results: List[Dict[str, Any]] = []
+
+    if source == "tiktok":
+        pool_size = max(max_results * 3, 10) if trending_only else max_results
+        if progress_cb:
+            progress_cb(f'Đang quét danh sách video TikTok cho từ khóa "{query}"...')
+        tiktok_items = _search_tiktok_urls_via_web(query, limit=pool_size, trending_only=trending_only)
+
+        if tiktok_items and trending_only:
+            if progress_cb:
+                progress_cb(f"Tìm thấy {len(tiktok_items)} ứng viên TikTok — đang lọc nhanh lượt xem & độ khớp chủ đề (0 tốn token AI)...")
+            enriched: List[Dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=5) as ex:
+                futures = [ex.submit(_probe_tiktok_viral_meta, it, query) for it in tiktok_items]
+                for fut in as_completed(futures):
+                    res = fut.result()
+                    if res:
+                        enriched.append(res)
+
+            # Filter duration & strictly drop irrelevant #capcut templates before spending any AI tokens
+            dur_ok = [
+                r for r in enriched
+                if (r.get("duration") is None or (4 <= float(r["duration"]) <= max_duration))
+                and not ("#capcut" in (r.get("title") or "").lower() and r.get("relevance", 0) < 0.5)
+            ]
+            if not dur_ok:
+                dur_ok = [r for r in enriched if r.get("duration") is None or (4 <= float(r["duration"]) <= max_duration)] or enriched
+
+            # Sort by viral score / views descending
+            dur_ok.sort(key=lambda x: (x.get("viral_score", 0), x.get("view_count", 0)), reverse=True)
+
+            # Apply min_views filter if requested
+            if min_views > 0:
+                above_min = [r for r in dur_ok if (r.get("view_count") or 0) >= min_views]
+                if above_min:
+                    dur_ok = above_min
+                    if progress_cb:
+                        progress_cb(f"Lọc được {len(above_min)} video TikTok đạt từ {min_views:,}+ view — chọn top {min(max_results, len(above_min))} video cao nhất!")
+                elif progress_cb:
+                    progress_cb(f"Chưa có video nào vượt mốc {min_views:,} view trong nhóm ứng viên, lấy top video nhiều view nhất hiện có...")
+            elif progress_cb and dur_ok:
+                top_v = dur_ok[0].get("view_count") or 0
+                progress_cb(f"Đã xếp hạng độ viral xong! Video top đầu đạt {top_v:,} lượt xem.")
+
+            if dur_ok:
+                return dur_ok[:max_results]
+
+        # Non-trending or metadata-fallback path
+        for item in tiktok_items[:max_results]:
+            u = item["url"]
+            vid_id = re.search(r'/video/(\d+)', u)
+            author_m = re.search(r'tiktok\.com/(@[^/]+)/video/', u)
+            results.append({
+                "id": vid_id.group(1) if vid_id else uuid.uuid4().hex[:10],
+                "title": item["title"] or f"TikTok Video ({query})",
+                "url": u,
+                "webpage_url": u,
+                "duration": None,
+                "view_count": None,
+                "like_count": None,
+                "comment_count": None,
+                "uploader": author_m.group(1) if author_m else "",
+                "description": item.get("snippet", ""),
+                "thumbnail": "",
+                "platform": "TikTok",
+            })
+        if results:
+            return results[:max_results]
+        if progress_cb:
+            progress_cb("Không tìm thấy đủ link TikTok trực tiếp, tự động chuyển sang tìm YouTube Shorts...")
+
+    # YouTube Shorts / YouTube Short Videos via yt-dlp with native YouTube Short-Duration filter (sp=EgIYAQ==)
+    fetch_count = max(max_results * 5, 22)
+    if source == "youtube_all":
+        search_urls = [
+            f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}&sp=EgIYAQ%3D%3D",
+            f"ytsearch{fetch_count}:{query}",
+        ]
+    else:
+        search_urls = [
+            f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}&sp=EgIYAQ%3D%3D",
+            f"ytsearch{fetch_count}:{query} #shorts",
+        ]
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+        "playlistend": fetch_count,
+        "socket_timeout": 20,
+    }
+
+    entries: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for s_url in search_urls:
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(s_url, download=False)
+                if info and "entries" in info and info["entries"]:
+                    for e in info["entries"]:
+                        if e and e.get("id") and e.get("id") not in seen_ids:
+                            seen_ids.add(e.get("id"))
+                            entries.append(e)
+        except Exception as exc:
+            if progress_cb:
+                progress_cb(f"Thử bộ lọc tìm kiếm tiếp theo ({str(exc)[:60]})...")
+        valid_so_far = [
+            e for e in entries
+            if (e.get("duration") is None or (4 <= e.get("duration") <= max_duration))
+        ]
+        if len(valid_so_far) >= max_results * 3:
+            break
+
+    shorts_exact: List[Dict[str, Any]] = []
+    preferred: List[Dict[str, Any]] = []
+    secondary: List[Dict[str, Any]] = []
+
+    for e in entries:
+        vid_id = e.get("id") or uuid.uuid4().hex[:10]
+        url = e.get("url") or e.get("webpage_url") or ""
+        if url and not url.startswith("http"):
+            url = f"https://www.youtube.com/watch?v={vid_id}"
+        duration = e.get("duration")
+        if duration is not None and duration > max_duration:
+            continue
+        if duration is not None and duration < 4:
+            continue
+
+        is_short_url = "/shorts/" in url
+        item = {
+            "id": str(vid_id),
+            "title": e.get("title") or f"Video {vid_id}",
+            "url": url,
+            "webpage_url": url,
+            "duration": duration,
+            "view_count": int(e.get("view_count") or 0),
+            "like_count": None,
+            "comment_count": None,
+            "uploader": e.get("uploader") or e.get("channel") or "",
+            "description": e.get("description") or "",
+            "thumbnail": (e.get("thumbnails") or [{}])[-1].get("url", "") if e.get("thumbnails") else e.get("thumbnail", ""),
+            "platform": "YouTube Shorts" if (is_short_url or (duration is not None and duration <= 65)) else "YouTube",
+        }
+        if is_short_url:
+            shorts_exact.append(item)
+        elif duration is not None and duration <= 65:
+            preferred.append(item)
+        else:
+            secondary.append(item)
+
+    if trending_only:
+        shorts_exact.sort(key=lambda x: x.get("view_count") or 0, reverse=True)
+        preferred.sort(key=lambda x: x.get("view_count") or 0, reverse=True)
+        secondary.sort(key=lambda x: x.get("view_count") or 0, reverse=True)
+
+    combined = shorts_exact + preferred + secondary
+    if min_views > 0:
+        filtered = [c for c in combined if (c.get("view_count") or 0) >= min_views]
+        if filtered:
+            combined = filtered
+    return combined[:max_results]
+
+
+def download_video(
+    url: str,
+    output_dir: Path,
+    video_uid: Optional[str] = None,
+    progress_cb: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """
+    Download a single video URL to `output_dir` as an MP4 file using yt-dlp + bundled ffmpeg.
+    Returns metadata dict including `file_path`.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    uid = video_uid or uuid.uuid4().hex[:10]
+    ffmpeg_path = get_ffmpeg_exe()
+    outtmpl = str(output_dir / f"{uid}.%(ext)s")
+
+    ydl_opts = {
+        "format": (
+            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
+            "best[height<=720][ext=mp4]/"
+            "bestvideo[height<=720]+bestaudio/"
+            "best[ext=mp4]/best"
+        ),
+        "merge_output_format": "mp4",
+        "outtmpl": outtmpl,
+        "ffmpeg_location": ffmpeg_path,
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "max_filesize": 120 * 1024 * 1024,  # 120 MB safety cap
+        "socket_timeout": 30,
+        "retries": 2,
+    }
+
+    if progress_cb:
+        progress_cb(f"Đang tải video từ {url[:60]}...")
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        if not info:
+            raise RuntimeError("Không lấy được thông tin video từ đường dẫn này.")
+
+        # Detect TikTok Photo Mode / Slideshow (audio-only .mp3 with no video stream)
+        formats = info.get("formats") or []
+        has_video_stream = any(f.get("vcodec") and f.get("vcodec") != "none" for f in formats)
+        if (info.get("ext") or "").lower() in {"mp3", "m4a", "aac", "ogg", "wav"} or (formats and not has_video_stream):
+            raise RuntimeError(
+                "Link này là bài đăng Ảnh lướt (TikTok Photo/Slideshow) chỉ có nhạc nền, không phải file video .mp4 — hãy chọn link video thật!"
+            )
+
+        # Locate resulting file
+        expected_mp4 = output_dir / f"{uid}.mp4"
+        file_path: Optional[Path] = None
+        if expected_mp4.exists():
+            file_path = expected_mp4
+        else:
+            matches = list(output_dir.glob(f"{uid}.*"))
+            # Filter out temp/part files
+            matches = [m for m in matches if m.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv", ".m4v"}]
+            if matches:
+                file_path = matches[0]
+
+        if not file_path or not file_path.exists():
+            raise RuntimeError("Tải video hoàn tất nhưng không tìm thấy file đầu ra.")
+
+        extractor = (info.get("extractor_key") or info.get("extractor") or "").lower()
+        platform = "Video"
+        if "tiktok" in extractor or "tiktok.com" in url:
+            platform = "TikTok"
+        elif "youtube" in extractor or "youtu" in url:
+            platform = "YouTube Shorts" if ("/shorts/" in url or (info.get("duration") or 999) <= 65) else "YouTube"
+        elif "facebook" in extractor or "fb.watch" in url or "facebook.com" in url:
+            platform = "Facebook"
+        elif "instagram" in extractor or "instagram.com" in url:
+            platform = "Instagram"
+
+        return {
+            "id": str(info.get("id") or uid),
+            "uid": uid,
+            "title": info.get("title") or _sanitize_filename(uid),
+            "description": info.get("description") or "",
+            "uploader": info.get("uploader") or info.get("channel") or "",
+            "view_count": info.get("view_count"),
+            "like_count": info.get("like_count"),
+            "comment_count": info.get("comment_count"),
+            "webpage_url": info.get("webpage_url") or url,
+            "platform": platform,
+            "file_path": str(file_path),
+        }
