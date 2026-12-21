@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sếp Hải — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
-  <link rel="stylesheet" href="/static/style.css?v=126" />
+  <link rel="stylesheet" href="/static/style.css?v=127" />
 </head>
 <body>
   <div class="bg-glow bg-glow-1"></div>
@@ -138,8 +138,8 @@
           <div class="field">
             <label for="searchSource">Nguồn tìm video</label>
             <select id="searchSource" class="input">
-              <option value="tiktok_only">🎵 Chỉ TikTok (100% TikTok — không nhảy YouTube)</option>
-              <option value="tiktok" selected>🎵 TikTok ưu tiên + Dự phòng YouTube Shorts</option>
+              <option value="tiktok_only" selected>🎵 Chỉ TikTok (100% TikTok — không nhảy YouTube)</option>
+              <option value="tiktok">🎵 TikTok ưu tiên + Dự phòng YouTube Shorts</option>
               <option value="youtube_shorts">▶️ YouTube Shorts (Video dọc 9:16 — Siêu nhanh)</option>
               <option value="youtube_all">▶️ YouTube video ngắn (tổng hợp)</option>
             </select>
@@ -154,18 +154,20 @@
           <div class="field">
             <label id="searchCountLabel" for="searchCount">Mục tiêu video ĐẠT CHUẨN</label>
             <select id="searchCount" class="input">
-              <option value="1" selected>Tìm bằng được 1 video ĐẠT (Tiết kiệm token)</option>
-              <option value="2">Tìm bằng được 2 video ĐẠT</option>
-              <option value="3">Tìm bằng được 3 video ĐẠT</option>
-              <option value="5">5 video</option>
+              <option value="1">1 video ĐẠT</option>
+              <option value="2">2 video ĐẠT</option>
+              <option value="3">3 video ĐẠT</option>
+              <option value="5" selected>5 video ĐẠT (Mặc định)</option>
+              <option value="8">8 video ĐẠT</option>
             </select>
           </div>
           <div id="maxScanWrap" class="field">
-            <label for="searchMaxScan">Giới hạn quét tối đa (bảo vệ token)</label>
+            <label for="searchMaxScan">Giới hạn quét tối đa</label>
             <select id="searchMaxScan" class="input">
-              <option value="5">Quét tối đa 5 ứng viên</option>
-              <option value="8" selected>Quét tối đa 8 ứng viên (Khuyên dùng)</option>
-              <option value="12">Quét tối đa 12 ứng viên (Săn kỹ)</option>
+              <option value="8">Quét tối đa 8 ứng viên</option>
+              <option value="12" selected>Quét tối đa 12 ứng viên (Khuyên dùng cho 5 video)</option>
+              <option value="16">Quét tối đa 16 ứng viên (Săn kỹ)</option>
+              <option value="20">Quét tối đa 20 ứng viên</option>
             </select>
           </div>
           <div class="field">
@@ -710,7 +712,7 @@
   </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=126"></script>
-  <script src="/static/image_studio.js?v=126"></script>
+  <script src="/static/app.js?v=127"></script>
+  <script src="/static/image_studio.js?v=127"></script>
 </body>
 </html>
