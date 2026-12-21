@@ -243,3 +243,36 @@ class AuthStore:
     def export_raw(self) -> Dict[str, Any]:
         with _LOCK:
             return self._read_users_unlocked()
+
+    def import_raw(self, incoming: Dict[str, Any]) -> Tuple[int, str]:
+        if not isinstance(incoming, dict):
+            return 0, "Dữ liệu sao lưu không đúng định dạng JSON."
+        restored = 0
+        with _LOCK:
+            users = self._read_users_unlocked()
+            for uname_raw, rec in incoming.items():
+                if not isinstance(rec, dict):
+                    continue
+                uname = str(rec.get("username") or uname_raw).strip().lower()
+                pw_hash = str(rec.get("password_hash") or "")
+                if not uname or not pw_hash.startswith("pbkdf2_sha256$"):
+                    continue
+                role = "admin" if rec.get("role") == "admin" else "user"
+                status = rec.get("status") if rec.get("status") in {"approved", "pending", "blocked"} else "pending"
+                if role == "admin":
+                    status = "approved"
+                users[uname] = {
+                    "username": uname,
+                    "full_name": str(rec.get("full_name") or uname)[:80],
+                    "contact": str(rec.get("contact") or "")[:120],
+                    "role": role,
+                    "status": status,
+                    "password_hash": pw_hash,
+                    "created_at": str(rec.get("created_at") or datetime.now().isoformat()),
+                    "last_login": str(rec.get("last_login") or ""),
+                }
+                restored += 1
+            if restored == 0:
+                return 0, "Không tìm thấy tài khoản hợp lệ nào trong file sao lưu."
+            self._write_users_unlocked(users)
+        return restored, ""
