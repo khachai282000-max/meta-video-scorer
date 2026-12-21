@@ -106,6 +106,7 @@
         <button class="tab" data-tab="links" onclick="switchTab('links')">🔗 Dán link video (TikTok / YT / FB)</button>
         <button class="tab" data-tab="upload" onclick="switchTab('upload')">📤 Tải video từ máy lên</button>
         <button class="tab" data-tab="content" onclick="switchTab('content')">✍️ Làm Content đăng Meta</button>
+        <button class="tab" data-tab="image" onclick="switchTab('image')">🎨 Chỉnh ảnh (Thủ công &amp; AI)</button>
       </div>
 
       <!-- TAB 1: AUTO SEARCH -->
@@ -303,6 +304,183 @@
           <span class="muted" style="font-size:12.5px;">Tự động xuất: Bài đăng Reels · Bài chạy Meta Ads · 3 câu Hook 3s · Bình luận ghim · Kiểm tra sạch từ cấm Ads</span>
         </div>
         <div id="standaloneContentResult" class="mt-12 hidden"></div>
+      </div>
+
+      <!-- TAB 5: CANVA + AI IMAGE STUDIO -->
+      <div id="tab-image" class="tab-panel">
+        <div class="img-studio-grid">
+          <!-- LEFT: INTERACTIVE CANVA WORKSPACE -->
+          <div class="img-workspace">
+            <div class="img-toolbar">
+              <div class="img-toolbar-group">
+                <button class="btn btn-outline btn-sm" onclick="document.getElementById('imgStudioFile').click()">📷 Chọn ảnh</button>
+                <input id="imgStudioFile" type="file" accept="image/*" hidden onchange="imgStudioLoadFile(this)" />
+                <select id="imgAspectRatio" class="input img-select-sm" onchange="imgStudioSetAspect(this.value)" title="Khổ ảnh">
+                  <option value="original">Khổ: Gốc</option>
+                  <option value="1:1">1:1 (Facebook Post)</option>
+                  <option value="4:5">4:5 (Ảnh Ads dọc)</option>
+                  <option value="9:16">9:16 (Reels / Story)</option>
+                  <option value="16:9">16:9 (Banner ngang)</option>
+                </select>
+                <button class="btn btn-ghost btn-sm" onclick="imgStudioRotate()" title="Xoay 90°">🔄 Xoay</button>
+                <button class="btn btn-ghost btn-sm" onclick="imgStudioFlipH()" title="Lật ngang">↔️ Lật</button>
+                <button class="btn btn-ghost btn-sm" onclick="imgStudioUndo()" title="Hoàn tác">↩️ Undo</button>
+                <button class="btn btn-ghost btn-sm" id="btnHoldOriginal" onmousedown="imgStudioShowOriginal(true)" onmouseup="imgStudioShowOriginal(false)" onmouseleave="imgStudioShowOriginal(false)" ontouchstart="imgStudioShowOriginal(true)" ontouchend="imgStudioShowOriginal(false)">👁️ Giữ xem gốc</button>
+                <button class="btn btn-ghost btn-sm" onclick="imgStudioResetAll()">♻️ Reset</button>
+              </div>
+              <div class="img-toolbar-group">
+                <button class="btn btn-primary btn-sm" onclick="imgStudioDownload('png')">⬇️ Tải PNG</button>
+                <button class="btn btn-outline btn-sm" onclick="imgStudioDownload('jpeg')">⬇️ Tải JPG</button>
+              </div>
+            </div>
+
+            <div id="imgDropZone" class="img-canvas-stage">
+              <div id="imgEmptyHint" class="img-empty-hint" onclick="document.getElementById('imgStudioFile').click()">
+                <div style="font-size:42px;margin-bottom:8px;">🖼️</div>
+                <div style="font-weight:700;font-size:15.5px;">Bấm hoặc kéo thả ảnh sản phẩm vào đây</div>
+                <div class="muted" style="font-size:13px;margin-top:4px;">Hỗ trợ chỉnh thủ công kiểu Canva (kéo-thả chữ, nhãn Sale, Logo) &amp; Chỉnh AI theo lời nói/yêu cầu</div>
+              </div>
+              <canvas id="imgStudioCanvas" class="hidden"></canvas>
+            </div>
+            <div class="hint-text" style="margin-top:6px;">💡 Mẹo: Bấm vào chữ/nhãn Sale/Logo ngay trên ảnh để chọn và <strong>kéo thả di chuyển</strong> vị trí tự do.</div>
+
+            <!-- AI Analysis Result Card -->
+            <div id="aiImagePlanBox" class="meta-callout pass hidden" style="margin-top:12px;">
+              <div class="meta-callout-title">
+                <span>🧠 AI đã phân tích &amp; chỉnh sửa ảnh:</span>
+                <span id="aiImagePresetBadge" class="badge badge-info"></span>
+              </div>
+              <div id="aiImageAnalysisText"></div>
+              <ul id="aiImageActionsList" style="margin:6px 0 0;padding-left:18px;font-size:12.5px;color:#cbd5e1;"></ul>
+              <div id="aiImageGenNote" class="hint-text" style="margin-top:6px;color:#fcd34d;"></div>
+            </div>
+          </div>
+
+          <!-- RIGHT: AI REQUEST & MANUAL CANVA CONTROLS -->
+          <div class="img-controls">
+            <div class="img-mode-tabs">
+              <button id="imgModeBtnAI" class="img-mode-tab active" onclick="switchImgMode('ai')">✨ Chỉnh ảnh AI theo yêu cầu</button>
+              <button id="imgModeBtnManual" class="img-mode-tab" onclick="switchImgMode('manual')">🎨 Chỉnh thủ công (Canva)</button>
+            </div>
+
+            <!-- AI EDIT BY VOICE / TEXT REQUEST -->
+            <div id="imgPanelAI" class="img-panel active">
+              <div class="field">
+                <label for="imgAiPrompt">Nói hoặc nhập yêu cầu chỉnh ảnh của bạn:</label>
+                <textarea
+                  id="imgAiPrompt"
+                  class="input textarea"
+                  rows="3"
+                  placeholder="VD: Làm ảnh sáng nét như chụp studio, tông ấm mùa đông, cắt khung 4:5 chạy Ads, thêm tiêu đề ÁO PHAO SIÊU NHẸ và nhãn SALE 50% CHỈ 159K ở góc trên phải..."
+                ></textarea>
+              </div>
+
+              <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+                <button id="btnImgVoice" class="btn btn-outline btn-sm" onclick="imgStudioToggleVoice()">🎤 Bấm để Nói yêu cầu (Tiếng Việt)</button>
+                <button id="btnImgAiRun" class="btn btn-primary" style="flex:1;" onclick="imgStudioRunAI()">🚀 AI Phân tích &amp; Tự chỉnh ảnh</button>
+              </div>
+              <div id="imgVoiceStatus" class="hint-text" style="min-height:18px;color:#93c5fd;"></div>
+
+              <div class="presets-row" style="margin-top:10px;">
+                <span class="presets-label">Gợi ý nhanh:</span>
+                <button class="chip" onclick="imgStudioQuickPrompt('Tự động làm đẹp, tăng sáng sắc nét chuẩn ảnh studio chạy quảng cáo Facebook, màu sắc thu hút')">✨ Chuẩn Studio Ads</button>
+                <button class="chip" onclick="imgStudioQuickPrompt('Chỉnh tông ấm áp mùa đông, làm rõ chất vải, thêm nhãn SALE 50% và chữ FREESHIP ở góc trống không che sản phẩm')">❄️ Mùa đông + SALE 50%</button>
+                <button class="chip" onclick="imgStudioQuickPrompt('Làm ảnh tươi sáng dễ thương cho quần áo trẻ em, cắt khung vuông 1:1, thêm tiêu đề ĐỒ BỘ CAO CẤP CHO BÉ và nút NHẮN TIN NGAY')">👶 Đồ trẻ em + 1:1</button>
+                <button class="chip" onclick="imgStudioQuickPrompt('Chỉnh tông Hàn Quốc trong trẻo nhẹ nhàng, tăng độ nét và làm mờ viền nhẹ tập trung vào sản phẩm')">🇰🇷 Tông Hàn Quốc</button>
+              </div>
+
+              <label class="checkbox-row mt-12">
+                <input id="imgUseGenerative" type="checkbox" />
+                <span style="font-size:12px;">Thử vẽ lại nền pixel bằng Gemini Image (chỉ hoạt động nếu dùng Gemini Key gói trả phí)</span>
+              </label>
+
+              <div class="hint-text mt-12" style="padding:10px;background:rgba(15,23,42,.65);border-radius:10px;border:1px solid var(--border);">
+                Sau khi AI tự chỉnh màu &amp; bố cục chữ xong, bạn vẫn có thể kéo thả trực tiếp từng chữ trên ảnh hoặc chuyển sang tab <strong>🎨 Chỉnh thủ công (Canva)</strong> để tinh chỉnh thêm từng chi tiết!
+              </div>
+            </div>
+
+            <!-- MANUAL CANVA EDITOR -->
+            <div id="imgPanelManual" class="img-panel">
+              <div class="field">
+                <label>Bộ lọc màu nhanh (1 chạm)</label>
+                <div class="presets-row" style="margin-top:4px;">
+                  <button class="chip" onclick="imgStudioApplyPreset('original')">Gốc</button>
+                  <button class="chip" onclick="imgStudioApplyPreset('studio')">✨ Studio nét</button>
+                  <button class="chip" onclick="imgStudioApplyPreset('korean')">🇰🇷 Hàn Quốc</button>
+                  <button class="chip" onclick="imgStudioApplyPreset('winter')">❄️ Ấm mùa đông</button>
+                  <button class="chip" onclick="imgStudioApplyPreset('vibrant')">🔥 Rực rỡ Ads</button>
+                  <button class="chip" onclick="imgStudioApplyPreset('luxury')">🖤 Sang trọng</button>
+                  <button class="chip" onclick="imgStudioApplyPreset('bw')">📷 Trắng đen</button>
+                </div>
+              </div>
+
+              <div class="slider-group mt-12">
+                <div class="slider-row"><span>☀️ Độ sáng</span><span id="valBright">100%</span></div>
+                <input id="slBright" type="range" min="60" max="150" value="100" oninput="imgStudioSliderChange()" />
+
+                <div class="slider-row"><span>🌗 Tương phản</span><span id="valContrast">100%</span></div>
+                <input id="slContrast" type="range" min="70" max="150" value="100" oninput="imgStudioSliderChange()" />
+
+                <div class="slider-row"><span>🎨 Độ bão hòa màu</span><span id="valSaturate">100%</span></div>
+                <input id="slSaturate" type="range" min="0" max="180" value="100" oninput="imgStudioSliderChange()" />
+
+                <div class="slider-row"><span>🌡️ Ấm / Lạnh</span><span id="valWarmth">0</span></div>
+                <input id="slWarmth" type="range" min="-40" max="40" value="0" oninput="imgStudioSliderChange()" />
+
+                <div class="slider-row"><span>🔍 Độ sắc nét</span><span id="valSharp">0</span></div>
+                <input id="slSharp" type="range" min="0" max="100" value="0" oninput="imgStudioSliderChange()" />
+
+                <div class="slider-row"><span>⭕ Tập trung chủ thể (Vignette)</span><span id="valVignette">0</span></div>
+                <input id="slVignette" type="range" min="0" max="70" value="0" oninput="imgStudioSliderChange()" />
+              </div>
+
+              <div class="field mt-12">
+                <label>Thêm lớp thiết kế Canva (kéo thả trực tiếp trên ảnh)</label>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                  <button class="btn btn-outline btn-sm" onclick="imgStudioAddText('TIÊU ĐỀ NỔI BẬT')">➕ Thêm Chữ</button>
+                  <button class="btn btn-outline btn-sm" onclick="imgStudioAddBadge('🔥 SALE 50%', '#EF4444', '#FFFFFF')">🏷️ SALE 50%</button>
+                  <button class="btn btn-outline btn-sm" onclick="imgStudioAddBadge('🚚 FREESHIP', '#2563EB', '#FFFFFF')">🚚 FREESHIP</button>
+                  <button class="btn btn-outline btn-sm" onclick="imgStudioAddBadge('⚡ CHỈ 159K', '#F59E0B', '#0F172A')">⚡ CHỈ 159K</button>
+                  <button class="btn btn-outline btn-sm" onclick="imgStudioAddBadge('💬 NHẮN TIN NGAY', '#10B981', '#FFFFFF')">💬 CTA</button>
+                  <button class="btn btn-outline btn-sm" onclick="document.getElementById('imgLogoInput').click()">🖼️ Chèn Logo</button>
+                  <input id="imgLogoInput" type="file" accept="image/*" hidden onchange="imgStudioAddLogo(this)" />
+                </div>
+              </div>
+
+              <!-- Selected Layer Inspector -->
+              <div id="layerInspector" class="layer-inspector hidden mt-12">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <strong style="font-size:13px;color:#93c5fd;">✏️ Chỉnh lớp đang chọn</strong>
+                  <button class="btn btn-ghost btn-sm" onclick="imgStudioDeleteSelectedLayer()">🗑️ Xóa lớp</button>
+                </div>
+                <div id="layerTextControls">
+                  <input id="lyText" type="text" class="input" placeholder="Nội dung chữ..." oninput="imgStudioUpdateSelectedLayer()" />
+                  <div class="inline-form-grid mt-12">
+                    <div>
+                      <label style="font-size:11.5px;color:var(--muted);">Cỡ chữ (<span id="lySizeVal">38</span>px)</label>
+                      <input id="lySize" type="range" min="16" max="96" value="38" style="width:100%" oninput="imgStudioUpdateSelectedLayer()" />
+                    </div>
+                    <div>
+                      <label style="font-size:11.5px;color:var(--muted);">Góc xoay (<span id="lyRotVal">0</span>°)</label>
+                      <input id="lyRot" type="range" min="-35" max="35" value="0" style="width:100%" oninput="imgStudioUpdateSelectedLayer()" />
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+                    <label style="font-size:12px;display:flex;align-items:center;gap:5px;">Màu chữ <input id="lyColor" type="color" value="#ffffff" oninput="imgStudioUpdateSelectedLayer()" /></label>
+                    <label style="font-size:12px;display:flex;align-items:center;gap:5px;">Màu nền <input id="lyBg" type="color" value="#0f172a" oninput="imgStudioUpdateSelectedLayer()" /></label>
+                    <label style="font-size:12px;display:flex;align-items:center;gap:5px;"><input id="lyTransparentBg" type="checkbox" onchange="imgStudioUpdateSelectedLayer()" /> Nền trong suốt</label>
+                  </div>
+                </div>
+                <div id="layerLogoControls" class="hidden">
+                  <label style="font-size:11.5px;color:var(--muted);">Kích thước Logo (<span id="lyLogoScaleVal">140</span>px)</label>
+                  <input id="lyLogoScale" type="range" min="40" max="420" value="140" style="width:100%" oninput="imgStudioUpdateSelectedLayer()" />
+                  <label style="font-size:11.5px;color:var(--muted);margin-top:6px;display:block;">Độ mờ (<span id="lyLogoOpacityVal">100</span>%)</label>
+                  <input id="lyLogoOpacity" type="range" min="20" max="100" value="100" style="width:100%" oninput="imgStudioUpdateSelectedLayer()" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -508,5 +686,6 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>
+  <script src="/static/image_studio.js"></script>
 </body>
 </html>
