@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from services.auth_store import AuthStore
+from services.image_editor import analyze_and_plan_image_edit
 from services.meta_scorer import (
     PROVIDER_PRESETS,
     build_technical_only_report,
@@ -932,6 +933,56 @@ def generate_content_endpoint(req: ContentGenerateRequest):
     if last_err:
         raise HTTPException(status_code=502, detail=f"Không tạo được content: {last_err}")
     raise HTTPException(status_code=400, detail="Chưa có API Key trong phần Cài đặt Meta AI.")
+
+
+@app.post("/api/image/ai-edit")
+async def ai_edit_image_endpoint(
+    file: UploadFile = File(...),
+    instruction: str = Form(...),
+    use_generative: str = Form("false"),
+):
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Không đọc được file ảnh gửi lên.")
+    if len(raw_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Ảnh quá lớn (tối đa 15MB).")
+    if not instruction.strip():
+        raise HTTPException(status_code=400, detail="Vui lòng nhập hoặc nói yêu cầu chỉnh ảnh.")
+
+    cfg = _load_config()
+    cur_prov = cfg.get("provider", "gemini")
+    api_keys = cfg.get("api_keys") or {}
+    gemini_key = (api_keys.get("gemini") or "").strip()
+    want_gen = use_generative.lower() in {"1", "true", "yes"}
+
+    order = [cur_prov] + [
+        p for p in ("gemini", "github_meta", "nvidia_meta", "groq", "openrouter")
+        if p != cur_prov and api_keys.get(p)
+    ]
+    last_err = None
+    for prov in order:
+        key = (api_keys.get(prov) or "").strip()
+        if not key:
+            continue
+        model_id = cfg.get("model_id", "") if prov == cur_prov else PROVIDER_PRESETS.get(prov, {}).get("default_model", "")
+        try:
+            return analyze_and_plan_image_edit(
+                image_bytes=raw_bytes,
+                user_request=instruction.strip(),
+                use_generative=want_gen,
+                provider=prov,
+                api_key=key,
+                model_id=model_id,
+                custom_base_url=cfg.get("custom_base_url", ""),
+                gemini_key_for_gen=gemini_key,
+            )
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    if last_err:
+        raise HTTPException(status_code=502, detail=f"AI phân tích ảnh gặp lỗi: {last_err}")
+    raise HTTPException(status_code=400, detail="Chưa có API Key AI trong phần Cài đặt.")
 
 
 @app.get("/api/seen/count")
