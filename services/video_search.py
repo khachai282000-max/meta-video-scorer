@@ -326,7 +326,7 @@ def search_videos(
     results: List[Dict[str, Any]] = []
 
     if source in {"tiktok", "tiktok_only"}:
-        pool_size = max(max_results * 3, 14) if trending_only else max(max_results * 2, 10)
+        pool_size = min(22, max(max_results * 2, 16)) if trending_only else min(18, max(max_results * 2, 12))
         if progress_cb:
             progress_cb(f'Đang quét nguồn video TikTok mới cho từ khóa "{query}"...')
         tiktok_items = _search_tiktok_urls_via_web(
