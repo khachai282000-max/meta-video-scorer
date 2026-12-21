@@ -63,6 +63,10 @@ async function loadSettings() {
     document.getElementById('cfgKeyHint').textContent = data.has_api_key
       ? `(Đang lưu: ${data.api_key_masked} — để trống nếu giữ nguyên)`
       : '(Chưa nhập)';
+    const th = document.getElementById('cfgTavilyHint');
+    if (th) th.textContent = data.has_tavily_key ? `(Đã lưu: ${data.tavily_key_masked})` : '(Chưa nhập)';
+    const sh = document.getElementById('cfgSerperHint');
+    if (sh) sh.textContent = data.has_serper_key ? `(Đã lưu: ${data.serper_key_masked})` : '(Chưa nhập)';
     onProviderChange(false);
   } catch (e) {
     console.error(e);
@@ -88,6 +92,8 @@ function onProviderChange(updateModelDefault = true) {
 
 function openSettingsModal() {
   document.getElementById('cfgApiKey').value = '';
+  const tk = document.getElementById('cfgTavilyKey'); if (tk) tk.value = '';
+  const sk = document.getElementById('cfgSerperKey'); if (sk) sk.value = '';
   loadSettings();
   document.getElementById('settingsModal').classList.remove('hidden');
 }
@@ -103,6 +109,8 @@ async function saveSettings() {
     model_id: document.getElementById('cfgModelId').value.trim(),
     custom_base_url: document.getElementById('cfgCustomBaseUrl').value.trim(),
     enable_whisper: document.getElementById('cfgEnableWhisper').checked,
+    tavily_api_key: (document.getElementById('cfgTavilyKey')?.value || '').trim(),
+    serper_api_key: (document.getElementById('cfgSerperKey')?.value || '').trim(),
   };
   const res = await fetch('/api/settings', {
     method: 'POST',

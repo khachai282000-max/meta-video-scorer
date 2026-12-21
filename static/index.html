@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sếp Hải — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
-  <link rel="stylesheet" href="/static/style.css?v=125" />
+  <link rel="stylesheet" href="/static/style.css?v=126" />
 </head>
 <body>
   <div class="bg-glow bg-glow-1"></div>
@@ -138,9 +138,10 @@
           <div class="field">
             <label for="searchSource">Nguồn tìm video</label>
             <select id="searchSource" class="input">
-              <option value="tiktok" selected>TikTok (Tìm &amp; tải video TikTok trực tiếp)</option>
-              <option value="youtube_shorts">YouTube Shorts (Video dọc 9:16)</option>
-              <option value="youtube_all">YouTube video ngắn (tổng hợp)</option>
+              <option value="tiktok_only">🎵 Chỉ TikTok (100% TikTok — không nhảy YouTube)</option>
+              <option value="tiktok" selected>🎵 TikTok ưu tiên + Dự phòng YouTube Shorts</option>
+              <option value="youtube_shorts">▶️ YouTube Shorts (Video dọc 9:16 — Siêu nhanh)</option>
+              <option value="youtube_all">▶️ YouTube video ngắn (tổng hợp)</option>
             </select>
           </div>
           <div class="field">
@@ -601,8 +602,32 @@
 
         <label class="checkbox-row mt-12">
           <input id="cfgEnableWhisper" type="checkbox" checked />
-          <span>Tự động tách lời thoại video tiếng Việt bằng Whisper (Groq) để Meta AI chấm chính xác hơn</span>
+          <span>Tự động tách lời thoại video tiếng Việt bằng Whisper (Groq) để AI chấm chính xác hơn</span>
         </label>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;" />
+        <div style="font-weight:700;font-size:13.5px;color:#93c5fd;margin-bottom:6px;">
+          🎵 Cổng tìm kiếm 100% TikTok trên Cloud (không bị chặn IP Render)
+        </div>
+        <div class="hint-text" style="margin-bottom:10px;">
+          Nhập 1 trong 2 (hoặc cả 2) key miễn phí dưới đây để săn <strong>100% link TikTok Việt Nam thật trong 0.3 giây</strong> mà không cần nhảy sang YouTube:
+        </div>
+
+        <div class="field">
+          <label for="cfgTavilyKey">
+            Tavily API Key (<a href="https://app.tavily.com/home" target="_blank" rel="noopener" style="color:#60a5fa;">1,000 lượt miễn phí/THÁNG tự hồi</a>)
+            <span id="cfgTavilyHint" class="muted"></span>
+          </label>
+          <input id="cfgTavilyKey" type="password" class="input" placeholder="Dán key Tavily (VD: tvly-...)" />
+        </div>
+
+        <div class="field mt-12">
+          <label for="cfgSerperKey">
+            Serper API Key (<a href="https://serper.dev/api-key" target="_blank" rel="noopener" style="color:#60a5fa;">2,500 lượt miễn phí siêu tốc 0.3s</a>)
+            <span id="cfgSerperHint" class="muted"></span>
+          </label>
+          <input id="cfgSerperKey" type="password" class="input" placeholder="Dán key Serper..." />
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" onclick="closeSettingsModal()">Đóng</button>
@@ -685,7 +710,7 @@
   </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=125"></script>
-  <script src="/static/image_studio.js?v=125"></script>
+  <script src="/static/app.js?v=126"></script>
+  <script src="/static/image_studio.js?v=126"></script>
 </body>
 </html>
