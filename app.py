@@ -120,6 +120,8 @@ def _load_config() -> Dict[str, Any]:
         "provider": default_prov,
         "api_key": env_keys.get(default_prov, ""),
         "api_keys": dict(env_keys),
+        "serper_api_key": os.environ.get("SERPER_API_KEY", "").strip(),
+        "tavily_api_key": os.environ.get("TAVILY_API_KEY", "").strip(),
         "model_id": PROVIDER_PRESETS.get(default_prov, PROVIDER_PRESETS["gemini"])["default_model"],
         "custom_base_url": "",
         "enable_whisper": True,
@@ -131,6 +133,10 @@ def _load_config() -> Dict[str, Any]:
         except Exception:
             pass
     # Merge env keys as fallback so Cloud Secrets always work without saving secrets in git
+    if not default_cfg.get("serper_api_key") and os.environ.get("SERPER_API_KEY"):
+        default_cfg["serper_api_key"] = os.environ.get("SERPER_API_KEY", "").strip()
+    if not default_cfg.get("tavily_api_key") and os.environ.get("TAVILY_API_KEY"):
+        default_cfg["tavily_api_key"] = os.environ.get("TAVILY_API_KEY", "").strip()
     api_keys = dict(env_keys)
     api_keys.update({k: v for k, v in (default_cfg.get("api_keys") or {}).items() if v})
     cur_prov = default_cfg.get("provider", default_prov)
@@ -452,9 +458,11 @@ def _run_search_and_score_job(
                 trending_only=trending_only,
                 min_views=min_views,
                 exclude_ids=exclude_ids,
+                serper_api_key=cfg.get("serper_api_key", ""),
+                tavily_api_key=cfg.get("tavily_api_key", ""),
                 progress_cb=lambda m: _append_log(job_id, m),
             )
-            # If still fewer candidates than max_scan on TikTok in hunt mode, top up with unseen YouTube Shorts backup pool
+            # Only top up with YouTube Shorts backup when source == 'tiktok' (NEVER when 'tiktok_only'!)
             if hunt_until_pass and source == "tiktok" and len(candidates) < max_scan:
                 extra_needed = max_scan - len(candidates)
                 _append_log(job_id, f"Bổ sung thêm {extra_needed} ứng viên MỚI dự phòng từ YouTube Shorts...")
@@ -480,10 +488,16 @@ def _run_search_and_score_job(
             candidates = deduped
 
         if not candidates:
+            err_msg = (
+                "Không tìm được video TikTok mới nào (chế độ Chỉ TikTok không chuyển sang YouTube). "
+                "Hãy nhập key Tavily (1,000 lượt miễn phí/tháng) hoặc Serper (2,500 lượt) trong ⚙️ Cài đặt AI, hoặc đổi sang chế độ TikTok + YouTube!"
+                if source == "tiktok_only"
+                else "Không tìm thấy video phù hợp với từ khóa này. Hãy thử từ khóa ngắn gọn hơn hoặc đổi nguồn tìm kiếm."
+            )
             _update_job(
                 job_id,
                 status="failed",
-                error="Không tìm thấy video phù hợp với từ khóa này. Hãy thử từ khóa ngắn gọn hơn hoặc đổi nguồn tìm kiếm.",
+                error=err_msg,
             )
             return
 
@@ -646,6 +660,8 @@ class SettingsUpdate(BaseModel):
     model_id: str = ""
     custom_base_url: str = ""
     enable_whisper: bool = True
+    serper_api_key: str = ""
+    tavily_api_key: str = ""
 
 
 class LoginRequest(BaseModel):
@@ -817,15 +833,27 @@ def get_settings(request: Request):
     raw_key = api_keys.get(cur_prov, "")
     is_admin = (getattr(request.state, "user", None) or {}).get("role") == "admin"
     masked_by_provider: Dict[str, str] = {}
+    serper_masked = ""
+    tavily_masked = ""
     if is_admin:
         for p_name, k_val in api_keys.items():
             if k_val:
                 masked_by_provider[p_name] = (k_val[:6] + "..." + k_val[-4:]) if len(k_val) > 12 else "****"
+        sk = cfg.get("serper_api_key", "")
+        tk = cfg.get("tavily_api_key", "")
+        if sk:
+            serper_masked = (sk[:6] + "..." + sk[-4:]) if len(sk) > 12 else "****"
+        if tk:
+            tavily_masked = (tk[:6] + "..." + tk[-4:]) if len(tk) > 12 else "****"
     return {
         "provider": cur_prov,
         "has_api_key": bool(raw_key),
         "api_key_masked": masked_by_provider.get(cur_prov, ""),
         "saved_providers": masked_by_provider,
+        "has_serper_key": bool(cfg.get("serper_api_key")),
+        "serper_key_masked": serper_masked,
+        "has_tavily_key": bool(cfg.get("tavily_api_key")),
+        "tavily_key_masked": tavily_masked,
         "model_id": cfg.get("model_id", PROVIDER_PRESETS.get(cur_prov, PROVIDER_PRESETS["groq"])["default_model"]),
         "custom_base_url": cfg.get("custom_base_url", "") if is_admin else "",
         "enable_whisper": cfg.get("enable_whisper", True),
@@ -847,6 +875,14 @@ def update_settings(req: SettingsUpdate, request: Request):
         api_keys[req.provider] = req.api_key.strip()
     cfg["api_keys"] = api_keys
     cfg["api_key"] = api_keys.get(req.provider, "")
+    if req.serper_api_key == "__CLEAR__":
+        cfg["serper_api_key"] = ""
+    elif req.serper_api_key.strip():
+        cfg["serper_api_key"] = req.serper_api_key.strip()
+    if req.tavily_api_key == "__CLEAR__":
+        cfg["tavily_api_key"] = ""
+    elif req.tavily_api_key.strip():
+        cfg["tavily_api_key"] = req.tavily_api_key.strip()
     preset = PROVIDER_PRESETS.get(req.provider, PROVIDER_PRESETS["groq"])
     cfg["model_id"] = req.model_id.strip() or preset["default_model"]
     cfg["custom_base_url"] = req.custom_base_url.strip()
