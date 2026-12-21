@@ -43,14 +43,17 @@ async function loadSettings() {
     const statusText = document.getElementById('apiStatusText');
     const banner = document.getElementById('noKeyBanner');
 
-    if (data.has_api_key) {
-      statusBtn.className = 'status-pill status-ok';
-      statusText.textContent = `AI (${data.provider.toUpperCase()}) đã sẵn sàng`;
-      banner.classList.add('hidden');
-    } else {
-      statusBtn.className = 'status-pill status-warn';
-      statusText.textContent = currentUser?.role === 'admin' ? 'Chưa có API Key (Bấm cài đặt)' : 'Chờ Admin cấu hình AI';
-      banner.classList.toggle('hidden', currentUser?.role !== 'admin');
+    if (statusBtn && statusText) {
+      if (data.has_api_key) {
+        statusBtn.className = 'status-pill status-ok';
+        statusText.textContent = 'Hệ thống đã sẵn sàng';
+      } else {
+        statusBtn.className = 'status-pill status-warn';
+        statusText.textContent = currentUser?.role === 'admin' ? 'Chưa có API Key' : 'Chờ Admin cấu hình';
+      }
+    }
+    if (banner) {
+      banner.classList.toggle('hidden', data.has_api_key || currentUser?.role !== 'admin');
     }
 
     document.getElementById('cfgProvider').value = data.provider || 'groq';
