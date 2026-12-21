@@ -489,6 +489,10 @@ class AdminPasswordRequest(BaseModel):
     new_password: str = ""
 
 
+class AdminImportUsersRequest(BaseModel):
+    users_json: str = ""
+
+
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "version": "1.2.0"}
@@ -596,6 +600,25 @@ def admin_change_password(req: AdminPasswordRequest, request: Request):
     if not ok:
         raise HTTPException(status_code=400, detail=err)
     return {"ok": True}
+
+
+@app.get("/api/admin/users/export")
+def admin_export_users():
+    raw = AUTH_STORE.export_raw()
+    compact = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
+    return {"count": len(raw), "users": raw, "users_json": compact}
+
+
+@app.post("/api/admin/users/import")
+def admin_import_users(req: AdminImportUsersRequest):
+    try:
+        parsed = json.loads(req.users_json or "{}")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Chuỗi/File JSON sao lưu bị lỗi định dạng.")
+    count, err = AUTH_STORE.import_raw(parsed)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"ok": True, "restored": count, "pending_count": AUTH_STORE.pending_count()}
 
 
 @app.get("/")
