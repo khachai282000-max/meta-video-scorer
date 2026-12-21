@@ -472,6 +472,19 @@
             <button class="btn btn-primary btn-sm" onclick="adminChangeOwnPassword()">💾 Cập nhật mật khẩu</button>
           </div>
         </details>
+
+        <details class="admin-accordion mt-12">
+          <summary>💾 Sao lưu &amp; Khôi phục danh sách tài khoản (chống mất khi cập nhật web)</summary>
+          <div class="hint-text" style="margin-top:8px;">
+            Tải file sao lưu về máy để bấm khôi phục lại bất cứ lúc nào, hoặc copy chuỗi <code>SEED_USERS_JSON</code> dán vào Render Environment để tự động nạp lại mỗi khi server khởi động.
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            <button class="btn btn-primary btn-sm" onclick="adminDownloadBackup()">⬇️ Tải file sao lưu (.json)</button>
+            <button class="btn btn-outline btn-sm" onclick="document.getElementById('admImportFile').click()">📤 Khôi phục từ file .json</button>
+            <button class="btn btn-outline btn-sm" onclick="adminCopySeedJson()">📋 Copy chuỗi SEED_USERS_JSON</button>
+            <input id="admImportFile" type="file" accept=".json,application/json" hidden onchange="adminImportBackupFile(this)" />
+          </div>
+        </details>
       </div>
     </div>
   </div>

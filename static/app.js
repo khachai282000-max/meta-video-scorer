@@ -1093,3 +1093,53 @@ async function adminChangeOwnPassword() {
     showToast(`❌ ${data.detail || 'Lỗi đổi mật khẩu'}`);
   }
 }
+
+
+async function adminDownloadBackup() {
+  try {
+    const res = await fetch('/api/admin/users/export');
+    const data = await res.json();
+    if (!res.ok) return showToast('❌ Không tải được bản sao lưu.');
+    const blob = new Blob([JSON.stringify(data.users, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `sep-hai-users-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast(`💾 Đã tải sao lưu ${data.count} tài khoản!`);
+  } catch (e) {
+    showToast('❌ Lỗi tải bản sao lưu.');
+  }
+}
+
+async function adminCopySeedJson() {
+  try {
+    const res = await fetch('/api/admin/users/export');
+    const data = await res.json();
+    if (!res.ok) return showToast('❌ Không lấy được chuỗi sao lưu.');
+    await navigator.clipboard.writeText(data.users_json || '');
+    showToast(`📋 Đã copy SEED_USERS_JSON (${data.count} tài khoản) — dán vào Render Environment!`);
+  } catch (e) {
+    showToast('❌ Lỗi copy chuỗi sao lưu.');
+  }
+}
+
+async function adminImportBackupFile(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const res = await fetch('/api/admin/users/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ users_json: text }),
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast(`❌ ${data.detail || 'Khôi phục thất bại.'}`);
+    showToast(`✅ Đã khôi phục thành công ${data.restored} tài khoản!`);
+    loadAdminUsers();
+  } catch (e) {
+    showToast('❌ Không đọc được file JSON sao lưu.');
+  }
+}
