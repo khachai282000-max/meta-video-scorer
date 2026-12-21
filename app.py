@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -43,6 +44,8 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
 CONFIG_FILE = DATA_DIR / "config.json"
 HISTORY_FILE = DATA_DIR / "history.json"
+SEEN_VIDEOS_FILE = DATA_DIR / "seen_videos.json"
+SEEN_LOCK = threading.Lock()
 
 app = FastAPI(title="Meta AI Video Finder & Scorer", version="1.2.0")
 app.add_middleware(
@@ -139,6 +142,56 @@ def _load_config() -> Dict[str, Any]:
 
 def _save_config(cfg: Dict[str, Any]) -> None:
     CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _load_seen_video_ids() -> set:
+    seen = set()
+    with SEEN_LOCK:
+        if SEEN_VIDEOS_FILE.exists():
+            try:
+                arr = json.loads(SEEN_VIDEOS_FILE.read_text(encoding="utf-8"))
+                if isinstance(arr, list):
+                    seen.update(str(x) for x in arr if x)
+            except Exception:
+                pass
+    # Also include IDs/URLs from existing history.json
+    for h in _load_history():
+        for r in h.get("results") or []:
+            if r.get("webpage_url"):
+                seen.add(str(r["webpage_url"]))
+                m_tt = re.search(r"/video/(\d+)", str(r["webpage_url"]))
+                if m_tt:
+                    seen.add(m_tt.group(1))
+                m_yt = re.search(r"(?:v=|/shorts/)([A-Za-z0-9_-]{8,})", str(r["webpage_url"]))
+                if m_yt:
+                    seen.add(m_yt.group(1))
+    return seen
+
+
+def _remember_seen_videos(identifiers: List[str]) -> None:
+    clean = [str(x).strip() for x in identifiers if x and str(x).strip()]
+    if not clean:
+        return
+    with SEEN_LOCK:
+        existing: List[str] = []
+        if SEEN_VIDEOS_FILE.exists():
+            try:
+                existing = json.loads(SEEN_VIDEOS_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                existing = []
+        seen_set = set(existing)
+        for item in clean:
+            if item not in seen_set:
+                existing.append(item)
+                seen_set.add(item)
+        # Keep most recent 1,500 seen IDs/URLs
+        existing = existing[-1500:]
+        SEEN_VIDEOS_FILE.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+
+
+def _clear_seen_videos() -> None:
+    with SEEN_LOCK:
+        SEEN_VIDEOS_FILE.write_text("[]", encoding="utf-8")
 
 
 def _load_history() -> List[Dict[str, Any]]:
@@ -284,6 +337,7 @@ def _run_search_and_score_job(
     min_views: int,
     hunt_until_pass: bool,
     max_scan: int,
+    skip_seen: bool,
     goal: str,
     custom_caption: str,
     direct_urls: List[str],
@@ -291,6 +345,7 @@ def _run_search_and_score_job(
     cfg = _load_config()
     job_dir = DOWNLOADS_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
+    exclude_ids = _load_seen_video_ids() if (skip_seen and not direct_urls) else set()
 
     try:
         candidates: List[Dict[str, Any]] = []
@@ -306,7 +361,7 @@ def _run_search_and_score_job(
                     "platform": "Link trực tiếp",
                 })
         else:
-            # In Hunt-Until-Pass mode, pull a larger pool of candidates (up to max_scan) so we can keep hunting until we find `count` PASSING videos!
+            # In Hunt-Until-Pass mode, pull a larger pool of UNSEEN candidates so repeated searches never repeat old videos!
             fetch_limit = max(max_scan, count * 3) if hunt_until_pass else count
             candidates = search_videos(
                 query=query,
@@ -315,12 +370,13 @@ def _run_search_and_score_job(
                 max_duration=max_duration,
                 trending_only=trending_only,
                 min_views=min_views,
+                exclude_ids=exclude_ids,
                 progress_cb=lambda m: _append_log(job_id, m),
             )
-            # If still fewer candidates than max_scan on TikTok in hunt mode, top up with YouTube Shorts backup pool
+            # If still fewer candidates than max_scan on TikTok in hunt mode, top up with unseen YouTube Shorts backup pool
             if hunt_until_pass and source == "tiktok" and len(candidates) < max_scan:
                 extra_needed = max_scan - len(candidates)
-                _append_log(job_id, f"Bổ sung thêm {extra_needed} ứng viên dự phòng từ YouTube Shorts phòng trường hợp cần săn thêm...")
+                _append_log(job_id, f"Bổ sung thêm {extra_needed} ứng viên MỚI dự phòng từ YouTube Shorts...")
                 yt_backup = search_videos(
                     query=query,
                     source="youtube_shorts",
@@ -328,8 +384,19 @@ def _run_search_and_score_job(
                     max_duration=max_duration,
                     trending_only=trending_only,
                     min_views=0,
+                    exclude_ids=exclude_ids,
                 )
                 candidates.extend(yt_backup)
+
+            # Deduplicate within the same run just in case
+            deduped: List[Dict[str, Any]] = []
+            run_seen = set()
+            for c in candidates:
+                key = str(c.get("id") or c.get("url") or "")
+                if key and key not in run_seen:
+                    run_seen.add(key)
+                    deduped.append(c)
+            candidates = deduped
 
         if not candidates:
             _update_job(
@@ -362,6 +429,8 @@ def _run_search_and_score_job(
         passed_count = 0
         for idx, cand in enumerate(candidates, start=1):
             _update_job(job_id, processed_videos=idx - 1)
+            # Remember candidate immediately so even skipped/failed/rejected videos won't repeat next time!
+            _remember_seen_videos([cand.get("id", ""), cand.get("url", ""), cand.get("webpage_url", "")])
             _append_log(job_id, f"[{idx}/{len(candidates)}] Đang tải video ({cand.get('platform', '')}): {cand.get('title', '')[:50]}")
             try:
                 dl_meta = download_video(
@@ -452,6 +521,7 @@ class SearchScoreRequest(BaseModel):
     min_views: int = 0
     hunt_until_pass: bool = True
     max_scan: int = 6
+    skip_seen: bool = True
     goal: str = "both"
     custom_caption: str = ""
     direct_urls: List[str] = []
@@ -714,6 +784,7 @@ def start_search_job(req: SearchScoreRequest):
             req.min_views,
             req.hunt_until_pass,
             max_scan,
+            req.skip_seen,
             req.goal,
             req.custom_caption.strip(),
             direct_urls,
@@ -861,6 +932,17 @@ def generate_content_endpoint(req: ContentGenerateRequest):
     if last_err:
         raise HTTPException(status_code=502, detail=f"Không tạo được content: {last_err}")
     raise HTTPException(status_code=400, detail="Chưa có API Key trong phần Cài đặt Meta AI.")
+
+
+@app.get("/api/seen/count")
+def get_seen_count():
+    return {"count": len(_load_seen_video_ids())}
+
+
+@app.post("/api/seen/clear")
+def clear_seen_endpoint():
+    _clear_seen_videos()
+    return {"ok": True}
 
 
 @app.get("/api/history")
