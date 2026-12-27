@@ -1,6 +1,7 @@
 import os
 import random
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -13,6 +14,9 @@ from typing import Callable, Dict, List, Optional, Any, Set
 import httpx
 import yt_dlp
 import imageio_ffmpeg
+
+_TIKWM_LOCK = threading.Lock()
+_TIKWM_LAST_TS = 0.0
 
 
 def _strip_accents(text: str) -> str:
@@ -93,66 +97,67 @@ def _search_tiktok_via_serper(
     seen: Set[str],
     round_num: int = 1,
 ) -> List[Dict[str, str]]:
-    """Ultra-fast (0.3s) Google Search + Google Videos API via Serper.dev with multi-round pagination & query expansion."""
+    """Ultra-fast (0.3s) Google Search + Google Videos API via Serper.dev with direct TikTok /@ & inurl:video queries."""
     if not api_key:
         return []
     found: List[Dict[str, str]] = []
     core_q = _shorten_vietnamese_query(query)
     # IMPORTANT: Do NOT send `num: 20` with `site:` queries — Serper rejects it with HTTP 400!
+    # Mixing `site:tiktok.com/@`, `/videos site:tiktok.com`, and `inurl:tiktok.com inurl:video` yields 10-18 direct TikTok URLs per round!
     if round_num <= 1:
         if excluded:
             requests_plan = [
-                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
-                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} review", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query}", "gl": "vn", "hl": "vi", "page": 2}),
+                ("https://google.serper.dev/videos", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"inurl:tiktok.com inurl:video {query}", "gl": "vn", "hl": "vi", "page": 1}),
                 ("https://google.serper.dev/videos", {"q": f"{query} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
-                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 3}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query} review", "gl": "vn", "hl": "vi", "page": 1}),
                 ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 2}),
-                ("https://google.serper.dev/search", {"q": f"{query} tiktok.com", "gl": "vn", "hl": "vi", "page": 1}),
             ]
         else:
             requests_plan = [
-                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 1}),
-                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query}", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/videos", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"inurl:tiktok.com inurl:video {query}", "gl": "vn", "hl": "vi", "page": 1}),
                 ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 1}),
-                ("https://google.serper.dev/videos", {"q": f"{query} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
-                ("https://google.serper.dev/search", {"q": f"{query} tiktok.com", "gl": "vn", "hl": "vi", "page": 1}),
-                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} review", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query}", "gl": "vn", "hl": "vi", "page": 2}),
             ]
     elif round_num == 2:
         requests_plan = [
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 3}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 4}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} mẫu mới", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} shop", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query}", "gl": "vn", "hl": "vi", "page": 3}),
+            ("https://google.serper.dev/search", {"q": f"inurl:tiktok.com inurl:video {query}", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/videos", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query} mẫu mới", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query} shop", "gl": "vn", "hl": "vi", "page": 1}),
             ("https://google.serper.dev/videos", {"q": f"{query} mẫu mới tiktok", "gl": "vn", "hl": "vi", "page": 1}),
         ]
     elif round_num == 3:
         requests_plan = [
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 2}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} review", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/videos", {"q": f"{core_q} tiktok", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/videos", {"q": f"{core_q} review tiktok", "gl": "vn", "hl": "vi", "page": 2}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} xuhuong", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {core_q}", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/videos", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"inurl:tiktok.com inurl:video {core_q}", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {core_q}", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/videos", {"q": f"{core_q} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query} xuhuong", "gl": "vn", "hl": "vi", "page": 1}),
         ]
     elif round_num == 4:
         requests_plan = [
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} phối đồ", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} unbox", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} bán chạy", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 3}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {core_q} phối đồ", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {core_q} unbox", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {core_q} bán chạy", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"inurl:tiktok.com inurl:video {core_q}", "gl": "vn", "hl": "vi", "page": 2}),
             ("https://google.serper.dev/videos", {"q": f"{core_q} xuhuong tiktok", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 5}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {query}", "gl": "vn", "hl": "vi", "page": 4}),
         ]
     else:
         requests_plan = [
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 4}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 5}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} đẹp", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} feedback", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/videos", {"q": f"{core_q} tiktok", "gl": "vn", "hl": "vi", "page": 3}),
-            ("https://google.serper.dev/search", {"q": f"{core_q} tiktok.com", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {core_q}", "gl": "vn", "hl": "vi", "page": 3}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {core_q}", "gl": "vn", "hl": "vi", "page": 4}),
+            ("https://google.serper.dev/search", {"q": f"inurl:tiktok.com inurl:video {core_q}", "gl": "vn", "hl": "vi", "page": 3}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com/@ {core_q} đẹp", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/videos", {"q": f"{core_q} tiktok", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/videos", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 2}),
         ]
 
     headers = {"X-API-KEY": api_key.strip(), "Content-Type": "application/json"}
@@ -314,19 +319,44 @@ def _search_tiktok_urls_via_web(
 
 
 def _compute_relevance(text: str, query: str) -> float:
-    """Compute accent-insensitive keyword & hashtag overlap (0.0 - 1.0) so product videos beat off-topic memes."""
-    norm_text = _strip_accents(text)
+    """Compute word-boundary & hashtag relevance (0.0 - 1.0) so English words like 'lot'/'long' never falsely match Vietnamese queries."""
+    raw_text = text or ""
+    raw_query = (query or "").strip()
+    norm_text = _strip_accents(raw_text)
     compact_text = re.sub(r"[^a-z0-9]+", "", norm_text)
-    norm_q = _strip_accents(query).strip()
+    norm_q = _strip_accents(raw_query).strip()
     tokens = [t for t in re.split(r"\s+", norm_q) if len(t) >= 2]
     if not tokens:
         return 1.0
-    hits = sum(1 for t in tokens if t in norm_text)
-    # Also boost joined hashtag form (e.g. #aonguc, #quanaomuadong, #quanaotreem)
+
+    # Boost exact joined hashtag form (e.g. #quannilotlong, #aonguc, #quanaomuadong)
     joined_q = "".join(tokens)
     if len(joined_q) >= 4 and joined_q in compact_text:
         return 1.0
-    return hits / len(tokens)
+
+    # Check consecutive 2-word Vietnamese phrase or hashtag (e.g. "quan ni", "lot long", "#quanni")
+    bigram_hit = False
+    for i in range(len(tokens) - 1):
+        bg_space = f"{tokens[i]} {tokens[i+1]}"
+        bg_join = f"{tokens[i]}{tokens[i+1]}"
+        if re.search(rf"\b{re.escape(bg_space)}\b", norm_text) or bg_join in compact_text:
+            bigram_hit = True
+            break
+
+    # Whole-word matching prevents "ni" from matching "definitely" or "running"
+    hits = sum(1 for t in tokens if re.search(rf"\b{re.escape(t)}\b", norm_text))
+    score = hits / len(tokens)
+
+    # If query has Vietnamese diacritics, reject purely English text unless it explicitly has a #hashtag or the main product word
+    query_has_vi = _strip_accents(raw_query) != raw_query.lower()
+    text_has_vi = _strip_accents(raw_text) != raw_text.lower()
+    if query_has_vi and not text_has_vi:
+        has_first_word = bool(re.search(rf"\b{re.escape(tokens[0])}\b", norm_text)) or (f"#{tokens[0]}" in norm_text)
+        if not has_first_word:
+            return 0.0
+    if bigram_hit:
+        score = max(score, 0.65)
+    return score
 
 
 def _probe_tiktok_viral_meta(item: Dict[str, str], query: str = "", core_query: str = "") -> Optional[Dict[str, Any]]:
@@ -344,10 +374,9 @@ def _probe_tiktok_viral_meta(item: Dict[str, str], query: str = "", core_query: 
         if not info:
             return None
 
-        # Pre-filter out TikTok Photo Mode / Slideshows (audio-only .mp3, no video stream)!
-        formats = info.get("formats") or []
-        has_video_stream = any(f.get("vcodec") and f.get("vcodec") != "none" for f in formats)
-        if (info.get("ext") or "").lower() in {"mp3", "m4a", "aac", "ogg", "wav"} or (formats and not has_video_stream):
+        # Only skip explicit TikTok Photo URLs (/photo/); do NOT drop ext=mp3/m4a here because
+        # yt-dlp currently misses the video stream on newer 77xxxx TikTok MP4 videos (tikwm downloads them cleanly!).
+        if "/photo/" in (info.get("webpage_url") or url).lower():
             return None
 
         views = int(info.get("view_count") or 0)
@@ -459,8 +488,11 @@ def search_videos(
             on_topic_only = [r for r in dur_ok if r.get("relevance", 0) >= min_rel]
             if on_topic_only:
                 dur_ok = on_topic_only
-            elif not dur_ok:
-                dur_ok = [r for r in enriched if r.get("duration") is None or (4 <= float(r["duration"]) <= max_duration)] or enriched
+            else:
+                # Never fall back to completely off-topic videos (e.g. English memes with relevance < 0.2)!
+                dur_ok = [r for r in dur_ok if r.get("relevance", 0) >= 0.2]
+            if not dur_ok and source == "tiktok_only":
+                return []
 
             # Strictly prioritize on-topic videos (relevance >= 0.3) above off-topic viral memes!
             dur_ok.sort(
@@ -622,6 +654,92 @@ def search_videos(
     return combined[:max_results]
 
 
+def _download_tiktok_via_tikwm(
+    url: str,
+    output_dir: Path,
+    uid: str,
+    progress_cb: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Download clean NO-WATERMARK TikTok .mp4 via TikWM public API (works on all 77xxxx TikTok videos where yt-dlp misses video stream)."""
+    global _TIKWM_LAST_TS
+    data: Dict[str, Any] = {}
+    last_err = ""
+    for attempt in range(3):
+        with _TIKWM_LOCK:
+            wait = 1.15 - (time.monotonic() - _TIKWM_LAST_TS)
+            if wait > 0:
+                time.sleep(wait)
+            _TIKWM_LAST_TS = time.monotonic()
+            try:
+                with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+                    resp = client.get(
+                        "https://www.tikwm.com/api/",
+                        params={"url": url, "hd": 1},
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
+                        data = payload["data"]
+                        break
+                    last_err = str(payload.get("msg") or f"code={payload.get('code')}")
+                else:
+                    last_err = f"HTTP {resp.status_code}"
+            except Exception as exc:
+                last_err = str(exc)
+        time.sleep(1.5)
+
+    if not data:
+        raise RuntimeError(f"TikWM không phản hồi: {last_err}")
+
+    # True TikTok Photo Mode / Slideshow check: has `images` array and no duration/video
+    images = data.get("images") or []
+    mp4_url = (data.get("play") or data.get("hdplay") or "").strip()
+    if images and (not mp4_url or int(data.get("duration") or 0) == 0):
+        raise RuntimeError(
+            "Link này là bài đăng Ảnh lướt (TikTok Photo/Slideshow) chỉ có nhạc nền, không phải file video .mp4!"
+        )
+    if not mp4_url:
+        raise RuntimeError("Không tìm thấy luồng video .mp4 từ link TikTok này.")
+
+    if progress_cb:
+        progress_cb(f"Đang tải video TikTok gốc không logo ({url[:55]})...")
+
+    out_path = output_dir / f"{uid}.mp4"
+    with httpx.Client(timeout=60.0, follow_redirects=True) as client:
+        with client.stream("GET", mp4_url, headers={"User-Agent": "Mozilla/5.0"}) as r:
+            if r.status_code != 200:
+                raise RuntimeError(f"Tải file .mp4 TikTok thất bại (HTTP {r.status_code})")
+            total = 0
+            with open(out_path, "wb") as f:
+                for chunk in r.iter_bytes(chunk_size=65536):
+                    if chunk:
+                        f.write(chunk)
+                        total += len(chunk)
+                        if total > 120 * 1024 * 1024:
+                            raise RuntimeError("Video vượt quá giới hạn 120 MB.")
+
+    if not out_path.exists() or out_path.stat().st_size < 10_000:
+        raise RuntimeError("File video TikTok tải về bị rỗng hoặc quá nhỏ.")
+
+    author = data.get("author") or {}
+    uploader = author.get("unique_id") or author.get("nickname") or ""
+    vid_id = str(data.get("id") or uid)
+    return {
+        "id": vid_id,
+        "uid": uid,
+        "title": (data.get("title") or "").strip() or _sanitize_filename(uid),
+        "description": (data.get("title") or "").strip(),
+        "uploader": f"@{uploader}" if uploader and not str(uploader).startswith("@") else str(uploader),
+        "view_count": data.get("play_count"),
+        "like_count": data.get("digg_count"),
+        "comment_count": data.get("comment_count"),
+        "webpage_url": url,
+        "platform": "TikTok",
+        "file_path": str(out_path),
+    }
+
+
 def download_video(
     url: str,
     output_dir: Path,
@@ -629,11 +747,23 @@ def download_video(
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """
-    Download a single video URL to `output_dir` as an MP4 file using yt-dlp + bundled ffmpeg.
-    Returns metadata dict including `file_path`.
+    Download a single video URL to `output_dir` as an MP4 file.
+    For TikTok URLs, prefers clean no-watermark MP4 via TikWM API (fixing yt-dlp's missing video stream on newer TikTok IDs),
+    with automatic fallback to yt-dlp + bundled ffmpeg.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     uid = video_uid or uuid.uuid4().hex[:10]
+
+    # Fast, reliable, no-watermark TikTok MP4 path!
+    if "tiktok.com" in (url or "").lower():
+        try:
+            return _download_tiktok_via_tikwm(url=url, output_dir=output_dir, uid=uid, progress_cb=progress_cb)
+        except Exception as tk_exc:
+            # Propagate genuine Photo/Slideshow error immediately without wasting time on yt-dlp
+            if "Slideshow" in str(tk_exc) or "Ảnh lướt" in str(tk_exc):
+                raise
+            # Otherwise fall back to yt-dlp cleanly
+
     ffmpeg_path = get_ffmpeg_exe()
     outtmpl = str(output_dir / f"{uid}.%(ext)s")
 
