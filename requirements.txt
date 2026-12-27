@@ -8,3 +8,4 @@ pillow>=10.4.0
 pydantic>=2.9.0
 ddgs>=9.0.0
 google-genai>=3.8.0
+json-repair>=0.30.0

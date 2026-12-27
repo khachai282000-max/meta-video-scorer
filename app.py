@@ -247,6 +247,11 @@ def _append_log(job_id: str, msg: str) -> None:
             JOBS[job_id]["current_step"] = msg
 
 
+def _is_stop_requested(job_id: str) -> bool:
+    with JOBS_LOCK:
+        return bool(JOBS.get(job_id, {}).get("stop_requested"))
+
+
 def _extract_youtube_id(url: str) -> str:
     m = re.search(r"(?:youtube\.com/shorts/|youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})", url or "")
     return m.group(1) if m else ""
@@ -435,198 +440,254 @@ def _run_search_and_score_job(
     exclude_ids = _load_seen_video_ids() if (skip_seen and not direct_urls) else set()
 
     try:
-        candidates: List[Dict[str, Any]] = []
         if direct_urls:
             hunt_until_pass = False
-            _append_log(job_id, f"Chuẩn bị tải và chấm {len(direct_urls)} đường link video trực tiếp...")
-            for idx, u in enumerate(direct_urls):
-                candidates.append({
-                    "id": f"url_{idx+1}",
-                    "title": f"Video #{idx+1}",
-                    "url": u,
-                    "webpage_url": u,
-                    "platform": "Link trực tiếp",
-                })
-        else:
-            # In Hunt-Until-Pass mode, pull a larger pool of UNSEEN candidates so repeated searches never repeat old videos!
-            fetch_limit = max(max_scan, count * 3) if hunt_until_pass else count
-            candidates = search_videos(
-                query=query,
-                source=source,
-                max_results=fetch_limit,
-                max_duration=max_duration,
-                trending_only=trending_only,
-                min_views=min_views,
-                exclude_ids=exclude_ids,
-                serper_api_key=cfg.get("serper_api_key", ""),
-                tavily_api_key=cfg.get("tavily_api_key", ""),
-                progress_cb=lambda m: _append_log(job_id, m),
-            )
-            # Only top up with YouTube Shorts backup when source == 'tiktok' (NEVER when 'tiktok_only'!)
-            if hunt_until_pass and source == "tiktok" and len(candidates) < max_scan:
-                extra_needed = max_scan - len(candidates)
-                _append_log(job_id, f"Bổ sung thêm {extra_needed} ứng viên MỚI dự phòng từ YouTube Shorts...")
-                yt_backup = search_videos(
-                    query=query,
-                    source="youtube_shorts",
-                    max_results=extra_needed,
-                    max_duration=max_duration,
-                    trending_only=trending_only,
-                    min_views=0,
-                    exclude_ids=exclude_ids,
-                )
-                candidates.extend(yt_backup)
-
-            # Deduplicate within the same run just in case
-            deduped: List[Dict[str, Any]] = []
-            run_seen = set()
-            for c in candidates:
-                key = str(c.get("id") or c.get("url") or "")
-                if key and key not in run_seen:
-                    run_seen.add(key)
-                    deduped.append(c)
-            candidates = deduped
-
-        if not candidates:
-            err_msg = (
-                "Không tìm được video TikTok mới nào (chế độ Chỉ TikTok không chuyển sang YouTube). "
-                "Hãy nhập key Tavily (1,000 lượt miễn phí/tháng) hoặc Serper (2,500 lượt) trong ⚙️ Cài đặt AI, hoặc đổi sang chế độ TikTok + YouTube!"
-                if source == "tiktok_only"
-                else "Không tìm thấy video phù hợp với từ khóa này. Hãy thử từ khóa ngắn gọn hơn hoặc đổi nguồn tìm kiếm."
-            )
-            _update_job(
-                job_id,
-                status="failed",
-                error=err_msg,
-            )
-            return
 
         target_pass = count if hunt_until_pass else 0
-        scan_cap = min(len(candidates), max_scan) if hunt_until_pass else len(candidates)
-        candidates = candidates[:scan_cap]
+        max_rounds = 5 if hunt_until_pass else 1
+        scan_budget = max_scan if hunt_until_pass else (len(direct_urls) if direct_urls else count)
 
         _update_job(
             job_id,
-            total_videos=len(candidates),
+            total_videos=scan_budget,
             target_pass=target_pass,
             passed_videos=0,
             hunt_until_pass=hunt_until_pass,
+            current_round=1,
+            max_rounds=max_rounds,
         )
-        if hunt_until_pass:
-            _append_log(
-                job_id,
-                f"🎯 Chế độ Săn Đạt Chuẩn: Đã gom {len(candidates)} ứng viên. Sẽ chấm lần lượt và dừng ngay khi tìm đủ {target_pass} video ✅ ĐẠT CHUẨN!",
-            )
-        else:
-            _append_log(job_id, f"Tìm thấy {len(candidates)} video. Bắt đầu tải & chấm điểm từng video...")
 
         results: List[Dict[str, Any]] = []
         passed_count = 0
-        for idx, cand in enumerate(candidates, start=1):
-            _update_job(job_id, processed_videos=idx - 1)
-            # Remember candidate immediately so even skipped/failed/rejected videos won't repeat next time!
-            _remember_seen_videos([cand.get("id", ""), cand.get("url", ""), cand.get("webpage_url", "")])
-            cand_url = cand.get("url") or ""
-            is_yt = bool(_extract_youtube_id(cand_url))
-            has_gemini = bool((cfg.get("api_keys") or {}).get("gemini") or (cfg.get("provider") == "gemini" and cfg.get("api_key")))
-            on_cloud = bool(os.environ.get("PORT") or os.environ.get("RENDER") or os.environ.get("SPACE_ID"))
+        total_scanned = 0
+        run_seen: set = set()
+        empty_rounds = 0
+        last_round = 1
+        has_gemini = bool((cfg.get("api_keys") or {}).get("gemini") or (cfg.get("provider") == "gemini" and cfg.get("api_key")))
+        on_cloud = bool(os.environ.get("PORT") or os.environ.get("RENDER") or os.environ.get("SPACE_ID"))
+        verdict_rank = {"ĐẠT CHUẨN": 3, "CẦN CHỈNH SỬA": 2, "KHÔNG ĐẠT": 1}
 
-            try:
-                # On Cloud (Render), YouTube blocks yt-dlp datacenter downloads -> go straight to Gemini Direct YouTube URI (0s download, 100% reliable!)
-                if is_yt and has_gemini and on_cloud:
-                    item_result = _score_youtube_direct_with_gemini(
-                        job_id=job_id,
-                        cand=cand,
+        for round_num in range(1, max_rounds + 1):
+            if _is_stop_requested(job_id):
+                break
+            if hunt_until_pass and passed_count >= target_pass:
+                break
+            if total_scanned >= scan_budget:
+                break
+
+            last_round = round_num
+            _update_job(job_id, current_round=round_num)
+            remaining_budget = scan_budget - total_scanned
+
+            candidates: List[Dict[str, Any]] = []
+            if direct_urls:
+                _append_log(job_id, f"Chuẩn bị tải và chấm {len(direct_urls)} đường link video trực tiếp...")
+                for idx, u in enumerate(direct_urls):
+                    candidates.append({
+                        "id": f"url_{idx+1}",
+                        "title": f"Video #{idx+1}",
+                        "url": u,
+                        "webpage_url": u,
+                        "platform": "Link trực tiếp",
+                    })
+            else:
+                if round_num > 1:
+                    _append_log(
+                        job_id,
+                        f"🔄 Vòng {round_num}/{max_rounds}: Chưa đủ {target_pass} video ĐẠT (hiện có {passed_count}/{target_pass}) — tự động quét mở rộng sang trang & từ khóa mới...",
+                    )
+                batch_needed = min(remaining_budget, max(8, (target_pass - passed_count) * 3)) if hunt_until_pass else count
+                candidates = search_videos(
+                    query=query,
+                    source=source,
+                    max_results=batch_needed,
+                    max_duration=max_duration,
+                    trending_only=trending_only,
+                    min_views=min_views if round_num <= 2 else 0,
+                    exclude_ids=exclude_ids,
+                    serper_api_key=cfg.get("serper_api_key", ""),
+                    tavily_api_key=cfg.get("tavily_api_key", ""),
+                    round_num=round_num,
+                    progress_cb=lambda m: _append_log(job_id, m),
+                )
+                # Only top up with YouTube Shorts backup when source == 'tiktok' (NEVER when 'tiktok_only'!)
+                if hunt_until_pass and source == "tiktok" and len(candidates) < batch_needed:
+                    extra_needed = batch_needed - len(candidates)
+                    _append_log(job_id, f"Bổ sung thêm {extra_needed} ứng viên MỚI dự phòng từ YouTube Shorts...")
+                    yt_backup = search_videos(
                         query=query,
-                        goal=goal,
-                        custom_caption=custom_caption,
-                        cfg=cfg,
+                        source="youtube_shorts",
+                        max_results=extra_needed,
+                        max_duration=max_duration,
+                        trending_only=trending_only,
+                        min_views=0,
+                        exclude_ids=exclude_ids,
+                        round_num=round_num,
+                    )
+                    candidates.extend(yt_backup)
+
+                # Deduplicate across all rounds in this job
+                deduped: List[Dict[str, Any]] = []
+                for c in candidates:
+                    cid = str(c.get("id") or "")
+                    curl = str(c.get("url") or c.get("webpage_url") or "")
+                    key = cid or curl
+                    if key and key not in run_seen and curl not in run_seen:
+                        run_seen.add(key)
+                        if curl:
+                            run_seen.add(curl)
+                        deduped.append(c)
+                candidates = deduped[:remaining_budget]
+
+            if not candidates:
+                empty_rounds += 1
+                if hunt_until_pass and round_num < max_rounds and empty_rounds < 2:
+                    _append_log(
+                        job_id,
+                        f"🔄 Vòng {round_num} chưa gom thêm được ứng viên mới — tự động mở rộng từ khóa & quét tiếp sang Vòng {round_num + 1}...",
+                    )
+                    continue
+                break
+
+            empty_rounds = 0
+            if round_num == 1:
+                if hunt_until_pass:
+                    _append_log(
+                        job_id,
+                        f"🎯 Chế độ Săn Đạt Chuẩn (tự quét lại tối đa {max_rounds} vòng): Vòng 1 gom được {len(candidates)} ứng viên. Sẽ chấm tới khi đủ {target_pass} video ✅ ĐẠT CHUẨN!",
                     )
                 else:
-                    _append_log(job_id, f"[{idx}/{len(candidates)}] Đang tải video ({cand.get('platform', '')}): {cand.get('title', '')[:50]}")
-                    try:
-                        dl_meta = download_video(
-                            url=cand_url,
-                            output_dir=job_dir,
-                            video_uid=f"v{idx:02d}_{uuid.uuid4().hex[:6]}",
-                        )
-                    except Exception as dl_exc:
-                        # Automatic fallback to Gemini Direct YouTube URI if yt-dlp download fails on YouTube!
-                        if is_yt and has_gemini:
-                            _append_log(job_id, f"YouTube chặn tải trực tiếp -> tự động chuyển sang Gemini xem thẳng link YouTube...")
-                            item_result = _score_youtube_direct_with_gemini(
-                                job_id=job_id,
-                                cand=cand,
-                                query=query,
-                                goal=goal,
-                                custom_caption=custom_caption,
-                                cfg=cfg,
-                            )
-                        else:
-                            raise dl_exc
-                    else:
-                        for k in ("view_count", "like_count", "comment_count"):
-                            if not dl_meta.get(k) and cand.get(k):
-                                dl_meta[k] = cand[k]
+                    _append_log(job_id, f"Tìm thấy {len(candidates)} video. Bắt đầu tải & chấm điểm từng video...")
+            else:
+                _append_log(job_id, f"🎯 Vòng {round_num}: Gom thêm được {len(candidates)} ứng viên MỚI! Tiếp tục chấm để săn đủ {target_pass} video ĐẠT...")
 
-                        item_result = _process_and_score_single_video(
+            for cand in candidates:
+                if _is_stop_requested(job_id):
+                    break
+                if hunt_until_pass and passed_count >= target_pass:
+                    break
+                if total_scanned >= scan_budget:
+                    break
+
+                total_scanned += 1
+                # Remember candidate immediately in both persistent seen-list & active exclude_ids so next round NEVER repeats it!
+                for ident in (cand.get("id", ""), cand.get("url", ""), cand.get("webpage_url", "")):
+                    if ident:
+                        exclude_ids.add(str(ident))
+                _remember_seen_videos([cand.get("id", ""), cand.get("url", ""), cand.get("webpage_url", "")])
+
+                cand_url = cand.get("url") or ""
+                is_yt = bool(_extract_youtube_id(cand_url))
+                label_idx = f"V{round_num}·{total_scanned}/{scan_budget}" if hunt_until_pass else f"{total_scanned}/{scan_budget}"
+
+                try:
+                    # On Cloud (Render), YouTube blocks yt-dlp datacenter downloads -> go straight to Gemini Direct YouTube URI!
+                    if is_yt and has_gemini and on_cloud:
+                        item_result = _score_youtube_direct_with_gemini(
                             job_id=job_id,
-                            video_file=Path(dl_meta["file_path"]),
-                            video_meta=dl_meta,
+                            cand=cand,
                             query=query,
                             goal=goal,
                             custom_caption=custom_caption,
                             cfg=cfg,
                         )
-                results.append(item_result)
-                verdict = item_result["score"].get("verdict")
-                sc_val = item_result["score"].get("overall_score", 0)
-                if verdict == "ĐẠT CHUẨN":
-                    passed_count += 1
-                    _append_log(job_id, f"✅ TÌM THẤY VIDEO ĐẠT CHUẨN ({sc_val}/100)! Đã đạt {passed_count}/{target_pass if hunt_until_pass else len(candidates)}.")
-                elif hunt_until_pass:
-                    _append_log(job_id, f"⏭️ Video đạt {sc_val}/100 ({verdict}) — tiếp tục săn video tiếp theo...")
+                    else:
+                        _append_log(job_id, f"[{label_idx}] Đang tải video ({cand.get('platform', '')}): {cand.get('title', '')[:50]}")
+                        try:
+                            dl_meta = download_video(
+                                url=cand_url,
+                                output_dir=job_dir,
+                                video_uid=f"v{total_scanned:02d}_{uuid.uuid4().hex[:6]}",
+                            )
+                        except Exception as dl_exc:
+                            if is_yt and has_gemini:
+                                _append_log(job_id, "YouTube chặn tải trực tiếp -> tự động chuyển sang Gemini xem thẳng link YouTube...")
+                                item_result = _score_youtube_direct_with_gemini(
+                                    job_id=job_id,
+                                    cand=cand,
+                                    query=query,
+                                    goal=goal,
+                                    custom_caption=custom_caption,
+                                    cfg=cfg,
+                                )
+                            else:
+                                raise dl_exc
+                        else:
+                            for k in ("view_count", "like_count", "comment_count"):
+                                if not dl_meta.get(k) and cand.get(k):
+                                    dl_meta[k] = cand[k]
 
-                # Sort ĐẠT CHUẨN first, then AI-scored, then highest score!
-                verdict_rank = {"ĐẠT CHUẨN": 3, "CẦN CHỈNH SỬA": 2, "KHÔNG ĐẠT": 1}
-                results.sort(
-                    key=lambda r: (
-                        verdict_rank.get(r["score"].get("verdict", ""), 0),
-                        1 if r["score"].get("mode") == "meta_llama_ai" else 0,
-                        r["score"]["overall_score"],
-                    ),
-                    reverse=True,
-                )
-                _update_job(job_id, results=list(results), processed_videos=idx, passed_videos=passed_count)
+                            item_result = _process_and_score_single_video(
+                                job_id=job_id,
+                                video_file=Path(dl_meta["file_path"]),
+                                video_meta=dl_meta,
+                                query=query,
+                                goal=goal,
+                                custom_caption=custom_caption,
+                                cfg=cfg,
+                            )
 
-                # Stop immediately as soon as target passing videos are found!
-                if hunt_until_pass and passed_count >= target_pass:
-                    _append_log(
-                        job_id,
-                        f"🏆 Đã săn đủ {passed_count}/{target_pass} video ĐẠT CHUẨN Meta sau khi quét {idx} ứng viên! Dừng sớm để tiết kiệm token.",
+                    results.append(item_result)
+                    verdict = item_result["score"].get("verdict")
+                    sc_val = item_result["score"].get("overall_score", 0)
+                    if verdict == "ĐẠT CHUẨN":
+                        passed_count += 1
+                        _append_log(
+                            job_id,
+                            f"✅ TÌM THẤY VIDEO ĐẠT CHUẨN ({sc_val}/100)! Đã đạt {passed_count}/{target_pass if hunt_until_pass else scan_budget}.",
+                        )
+                    elif hunt_until_pass:
+                        _append_log(job_id, f"⏭️ Video đạt {sc_val}/100 ({verdict}) — tiếp tục săn video tiếp theo...")
+
+                    results.sort(
+                        key=lambda r: (
+                            verdict_rank.get(r["score"].get("verdict", ""), 0),
+                            1 if r["score"].get("mode") == "meta_llama_ai" else 0,
+                            r["score"]["overall_score"],
+                        ),
+                        reverse=True,
                     )
-                    break
-            except Exception as exc:
-                _append_log(job_id, f"[{idx}/{len(candidates)}] Bỏ qua video lỗi: {str(exc)[:140]}")
-                _update_job(job_id, processed_videos=idx)
+                    _update_job(
+                        job_id,
+                        results=list(results),
+                        processed_videos=total_scanned,
+                        passed_videos=passed_count,
+                    )
+
+                    if hunt_until_pass and passed_count >= target_pass:
+                        _append_log(
+                            job_id,
+                            f"🏆 Đã săn ĐỦ {passed_count}/{target_pass} video ĐẠT CHUẨN Meta sau {round_num} vòng ({total_scanned} ứng viên)! Dừng sớm để tiết kiệm token.",
+                        )
+                        break
+                except Exception as exc:
+                    _append_log(job_id, f"[{label_idx}] Bỏ qua video lỗi: {str(exc)[:140]}")
+                    _update_job(job_id, processed_videos=total_scanned)
 
         if not results:
-            _update_job(
-                job_id,
-                status="failed",
-                error="Không tải hoặc xử lý được video nào thành công. Hãy thử lại với từ khóa khác hoặc tải trực tiếp file video lên.",
+            err_msg = (
+                "Không tìm được video TikTok mới nào sau nhiều vòng quét (chế độ Chỉ TikTok không chuyển sang YouTube). "
+                "Hãy thử xóa bộ nhớ chống lặp (📜 Lịch sử -> 🧹 Xóa bộ nhớ chống lặp) hoặc đổi sang từ khóa ngắn gọn hơn!"
+                if source == "tiktok_only"
+                else "Không tải hoặc xử lý được video nào thành công. Hãy thử lại với từ khóa khác hoặc tải trực tiếp file video lên."
             )
+            _update_job(job_id, status="failed", error=err_msg)
             return
 
-        if hunt_until_pass and passed_count < target_pass:
+        if _is_stop_requested(job_id):
             _append_log(
                 job_id,
-                f"Hoàn tất quét {len(results)} ứng viên — tìm được {passed_count}/{target_pass} video ĐẠT CHUẨN (đã xếp video điểm cao nhất lên đầu). Bạn có thể tăng 'Giới hạn quét tối đa' hoặc đổi từ khóa chi tiết hơn.",
+                f"⏹️ Đã dừng quét theo yêu cầu — giữ lại {passed_count} video ĐẠT CHUẨN (trong tổng {len(results)} video đã chấm qua {last_round} vòng).",
+            )
+        elif hunt_until_pass and passed_count < target_pass:
+            _append_log(
+                job_id,
+                f"Hoàn tất {last_round} vòng quét ({total_scanned} ứng viên) — tìm được {passed_count}/{target_pass} video ĐẠT CHUẨN (đã xếp video điểm cao nhất lên đầu). Bạn có thể tăng 'Giới hạn quét tối đa' lên 20–30 để săn kỹ hơn.",
             )
         else:
             _append_log(
                 job_id,
-                f"Hoàn tất! Đã chấm {len(results)} video — {passed_count} video ✅ ĐẠT CHUẨN Meta.",
+                f"Hoàn tất! Đã chấm {len(results)} video qua {last_round} vòng — {passed_count} video ✅ ĐẠT CHUẨN Meta.",
             )
         _update_job(job_id, status="done", completed_at=datetime.now().isoformat(), passed_videos=passed_count)
 
@@ -647,7 +708,7 @@ class SearchScoreRequest(BaseModel):
     trending_only: bool = True
     min_views: int = 0
     hunt_until_pass: bool = True
-    max_scan: int = 12
+    max_scan: int = 15
     skip_seen: bool = True
     goal: str = "both"
     custom_caption: str = ""
@@ -898,7 +959,7 @@ def start_search_job(req: SearchScoreRequest):
         raise HTTPException(status_code=400, detail="Vui lòng nhập từ khóa tìm video hoặc dán đường link video.")
 
     count = max(1, min(10, req.count))
-    max_scan = max(count, min(20, req.max_scan))
+    max_scan = max(count, min(30, req.max_scan))
     job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:5]}"
     job_obj = {
         "job_id": job_id,
@@ -909,6 +970,9 @@ def start_search_job(req: SearchScoreRequest):
         "hunt_until_pass": req.hunt_until_pass and not direct_urls,
         "target_pass": count if (req.hunt_until_pass and not direct_urls) else 0,
         "passed_videos": 0,
+        "current_round": 1,
+        "max_rounds": 5 if (req.hunt_until_pass and not direct_urls) else 1,
+        "stop_requested": False,
         "status": "running",
         "current_step": "Khởi tạo tác vụ...",
         "total_videos": len(direct_urls) if direct_urls else (max_scan if req.hunt_until_pass else count),
@@ -1031,6 +1095,16 @@ def get_job_status(job_id: str):
         if item.get("job_id") == job_id:
             return item
     raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ này.")
+
+
+@app.post("/api/jobs/{job_id}/stop")
+def stop_job(job_id: str):
+    with JOBS_LOCK:
+        if job_id not in JOBS:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ đang chạy.")
+        JOBS[job_id]["stop_requested"] = True
+    _append_log(job_id, "⏹️ Đang dừng quét theo yêu cầu — hoàn tất video hiện tại và giữ kết quả đã tìm được...")
+    return {"ok": True}
 
 
 class ContentGenerateRequest(BaseModel):
