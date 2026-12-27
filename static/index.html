@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sếp Hải — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
-  <link rel="stylesheet" href="/static/style.css?v=127" />
+  <link rel="stylesheet" href="/static/style.css?v=128" />
 </head>
 <body>
   <div class="bg-glow bg-glow-1"></div>
@@ -162,12 +162,12 @@
             </select>
           </div>
           <div id="maxScanWrap" class="field">
-            <label for="searchMaxScan">Giới hạn quét tối đa</label>
+            <label for="searchMaxScan">Giới hạn quét tối đa (tự quét nhiều vòng)</label>
             <select id="searchMaxScan" class="input">
-              <option value="8">Quét tối đa 8 ứng viên</option>
-              <option value="12" selected>Quét tối đa 12 ứng viên (Khuyên dùng cho 5 video)</option>
-              <option value="16">Quét tối đa 16 ứng viên (Săn kỹ)</option>
-              <option value="20">Quét tối đa 20 ứng viên</option>
+              <option value="10">Quét tối đa 10 ứng viên</option>
+              <option value="15" selected>Quét tối đa 15 ứng viên (Mặc định săn 5 video)</option>
+              <option value="20">Quét tối đa 20 ứng viên (Săn kỹ)</option>
+              <option value="30">Quét tối đa 30 ứng viên (Săn cực kỹ tới cùng)</option>
             </select>
           </div>
           <div class="field">
@@ -497,7 +497,10 @@
             <div id="progressStep" class="progress-step">Khởi tạo...</div>
           </div>
         </div>
-        <div id="progressCounter" class="progress-counter">0 / 0 video</div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div id="progressCounter" class="progress-counter">0 / 0 video</div>
+          <button id="btnStopJob" class="btn btn-outline btn-sm hidden" onclick="stopCurrentJob()">⏹️ Dừng quét</button>
+        </div>
       </div>
       <div class="progress-track">
         <div id="progressFill" class="progress-fill" style="width: 5%"></div>
@@ -712,7 +715,7 @@
   </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=127"></script>
-  <script src="/static/image_studio.js?v=127"></script>
+  <script src="/static/app.js?v=128"></script>
+  <script src="/static/image_studio.js?v=128"></script>
 </body>
 </html>

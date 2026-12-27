@@ -178,7 +178,7 @@ async function startSearchJob() {
     trending_only: document.getElementById('searchTrending').value === 'true',
     min_views: parseInt(document.getElementById('searchMinViews').value, 10) || 0,
     hunt_until_pass: huntUntilPass,
-    max_scan: parseInt(document.getElementById('searchMaxScan').value, 10) || 8,
+    max_scan: parseInt(document.getElementById('searchMaxScan').value, 10) || 15,
     skip_seen: document.getElementById('searchSkipSeen')?.value !== 'false',
     goal: document.getElementById('searchGoal').value,
     direct_urls: [],
@@ -272,10 +272,24 @@ function beginPolling(jobId, titleLabel, defaultOnlyPass = false) {
   document.getElementById('progressFill').style.width = '6%';
   document.getElementById('progressLogs').textContent = '';
   document.getElementById('progressSpinner').className = 'spinner';
+  const stopBtn = document.getElementById('btnStopJob');
+  if (stopBtn) { stopBtn.classList.remove('hidden'); stopBtn.disabled = false; stopBtn.textContent = '⏹️ Dừng quét'; }
   document.getElementById('resultsSection').classList.add('hidden');
 
   pollJob();
   pollTimer = setInterval(pollJob, 1500);
+}
+
+async function stopCurrentJob() {
+  if (!currentJobId) return;
+  const stopBtn = document.getElementById('btnStopJob');
+  if (stopBtn) { stopBtn.disabled = true; stopBtn.textContent = '⏳ Đang dừng...'; }
+  try {
+    const res = await fetch(`/api/jobs/${currentJobId}/stop`, { method: 'POST' });
+    if (res.ok) showToast('⏹️ Đang dừng quét và giữ lại các video đã tìm được...');
+  } catch (e) {
+    console.error(e);
+  }
 }
 
 async function pollJob() {
@@ -311,13 +325,19 @@ function renderJobState(job) {
         ? Math.min(96, Math.max(8, Math.round(Math.max(passed / targetPass, done / total) * 100)))
         : Math.min(96, Math.max(8, Math.round((done / total) * 100))));
 
+  const roundTxt = (job.hunt_until_pass && job.current_round) ? `Vòng ${job.current_round}/${job.max_rounds || 5} · ` : '';
   document.getElementById('progressCounter').textContent = job.hunt_until_pass && targetPass > 0
-    ? `✅ ${passed}/${targetPass} ĐẠT · đã quét ${done}/${total}`
+    ? `${roundTxt}✅ ${passed}/${targetPass} ĐẠT · quét ${done}/${total}`
     : `${done} / ${total} video`;
   document.getElementById('progressFill').style.width = `${pct}%`;
   document.getElementById('progressStep').textContent =
     job.status === 'failed' ? `Lỗi: ${job.error}` : (job.current_step || 'Đang xử lý...');
   document.getElementById('progressLogs').textContent = (job.logs || []).join('\n');
+
+  const stopBtn = document.getElementById('btnStopJob');
+  if (stopBtn) {
+    stopBtn.classList.toggle('hidden', job.status !== 'running');
+  }
 
   const sp = document.getElementById('progressSpinner');
   if (job.status === 'done') sp.className = 'spinner done';
@@ -414,9 +434,9 @@ function renderResultsList() {
         list.innerHTML = `
           <div class="card empty-state">
             <div style="font-size:16px;font-weight:700;color:#fca5a5;">❌ Chưa tìm thấy video nào ĐẠT CHUẨN Meta trong ${totalScanned} ứng viên vừa quét</div>
-            <div style="margin-top:8px;color:#94a3b8;">Các video chưa đạt (dính watermark, dưới 75 điểm hoặc lạc đề) đã được tự động ẩn đi để tránh làm nhiễu danh sách.</div>
+            <div style="margin-top:8px;color:#94a3b8;">Các video chưa đạt (dính watermark nền tảng khác, dưới 70 điểm hoặc lạc đề) đã được tự động ẩn đi để tránh làm nhiễu danh sách.</div>
             <div style="margin-top:14px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-              <button class="btn btn-primary btn-sm" onclick="retryBroaderHunt()">🔄 Săn kỹ hơn (tối đa 12 ứng viên)</button>
+              <button class="btn btn-primary btn-sm" onclick="retryBroaderHunt()">🔄 Săn kỹ tới cùng (tối đa 30 ứng viên)</button>
               <button class="btn btn-outline btn-sm" onclick="setFilter('ALL')">👁️ Xem lại ${totalScanned} video đã bị loại</button>
             </div>
           </div>`;
@@ -658,7 +678,7 @@ function closeHistoryModal() {
 
 function retryBroaderHunt() {
   const maxScanEl = document.getElementById('searchMaxScan');
-  if (maxScanEl) maxScanEl.value = '12';
+  if (maxScanEl) maxScanEl.value = '30';
   const huntEl = document.getElementById('searchHuntMode');
   if (huntEl) huntEl.value = 'true';
   startSearchJob();
