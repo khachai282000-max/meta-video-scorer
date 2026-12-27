@@ -6,6 +6,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
+try:
+    import json_repair
+except ImportError:
+    json_repair = None
 
 
 PROVIDER_PRESETS: Dict[str, Dict[str, str]] = {
@@ -65,14 +69,14 @@ Xem kỹ toàn bộ các khung hình (có in mốc thời gian ở góc trên tr
 Nguyên tắc chấm điểm nghiêm ngặt (tổng 100 điểm):
 1. **Hook 3 giây đầu (tối đa 25 điểm):** Khả năng dừng ngón tay (Thumb-stop). Khung hình 00:00–00:03 có sắc nét, trực diện sản phẩm/vấn đề, gây tò mò hay bị mở đầu chậm/màn hình trống/logo dài?
 2. **Nhịp dựng & Giữ chân người xem (tối đa 20 điểm):** Chuyển cảnh có đa dạng, nhịp nhanh gọn, giữ chân đến cuối video hay bị nhàm/lặp 1 góc quay?
-3. **Chuẩn kỹ thuật Reels & Watermark (tối đa 15 điểm):** Tỷ lệ khung dọc 9:16, độ nét, ánh sáng, bố cục chữ có nằm trong vùng an toàn (không bị nút Like/Caption che). **ĐẶC BIỆT SOI KỸ WATERMARK:** Nếu thấy logo TikTok, Douyin, CapCut, Kuaishou hoặc chữ mờ re-up từ nền tảng khác -> trừ nặng điểm mục này và cảnh báo rõ `has_watermark: true`.
+3. **Chuẩn kỹ thuật Reels & Watermark (tối đa 15 điểm):** Tỷ lệ khung dọc 9:16, độ nét, ánh sáng, bố cục chữ có nằm trong vùng an toàn (không bị nút Like/Caption che). **ĐẶC BIỆT SOI KỸ WATERMARK:** Chỉ đánh `has_watermark: true` nếu thấy logo nền tảng đối thủ (logo TikTok, Douyin, CapCut, Kuaishou hoặc chữ ID nền tảng khác chạy trên màn hình). Chữ tên shop, giá bán hoặc số điện thoại do người bán tự chèn KHÔNG phải watermark nền tảng khác (`has_watermark: false`).
 4. **Âm thanh, Lời thoại & Xem không tiếng (tối đa 15 điểm):** Có phụ đề/chữ trên màn hình dễ đọc cho người lướt tắt tiếng không? Lời thoại có rõ ràng, thu hút, đánh trúng nhu cầu mua hàng không?
 5. **An toàn Chính sách Meta Ads (tối đa 15 điểm):** Có dấu hiệu vi phạm chính sách quảng cáo Meta không (cam kết quá đà 100%, body-shaming, nhạy cảm, lộ logo thương hiệu lớn dễ dính bản quyền hàng giả/nhái, hình ảnh trước-sau gây hiểu lầm)?
 6. **Sức hút Chuyển đổi / CTA & Caption (tối đa 10 điểm):** Có làm nổi bật chất liệu, form dáng, công dụng sản phẩm (ví dụ quần áo mùa đông: độ dày, giữ ấm, lên dáng; quần áo trẻ em: độ mềm mại, an toàn, dễ thương), có lời kêu gọi hành động (CTA) và caption hợp lý không?
 
 Quy tắc xếp loại thực chiến:
-- `"ĐẠT CHUẨN"`: `overall_score >= 75` VÀ đúng chủ đề (`relevance_match: true`) VÀ không dính watermark nền tảng khác (`has_watermark: false`) VÀ không vi phạm chính sách nghiêm trọng. (Lưu ý: Nếu video đã rõ nét 9:16, sản phẩm đẹp, giọng nói thu hút, đạt >= 75 điểm thì vẫn đánh `"ĐẠT CHUẨN"` ngay cả khi chưa gắn phụ đề — chỉ ghi gợi ý thêm phụ đề vào mục `improvements`).
-- `"CẦN CHỈNH SỬA"`: `overall_score` từ `55` đến `74` (hoặc điểm >= 75 nhưng dính watermark cần xóa / khung ngang cần crop 9:16).
+- `"ĐẠT CHUẨN"`: `overall_score >= 70` VÀ đúng chủ đề (`relevance_match: true`) VÀ không dính watermark nền tảng khác (`has_watermark: false`) VÀ không vi phạm chính sách nghiêm trọng. (Lưu ý: Nếu video dọc 9:16 rõ nét, đúng sản phẩm cần tìm, trình bày sản phẩm tốt, đạt >= 70 điểm thì đánh `"ĐẠT CHUẨN"` ngay cả khi chưa gắn phụ đề hoặc chưa có CTA rõ — chỉ ghi gợi ý bổ sung vào mục `improvements`).
+- `"CẦN CHỈNH SỬA"`: `overall_score` từ `55` đến `69` (hoặc điểm >= 70 nhưng dính watermark nền tảng khác cần xóa / khung ngang cần crop 9:16).
 - `"KHÔNG ĐẠT"`: `overall_score < 55` HOẶC vi phạm chính sách nặng / video lạc đề không đúng sản phẩm cần tìm.
 
 CHỈ TRẢ VỀ 1 OBJECT JSON HỢP LỆ DUY NHẤT (tiếng Việt súc tích, thực chiến, ngắn gọn để tối ưu tốc độ: mỗi comment <= 15 từ, tối đa 3 timeline_notes, tối đa 3 strengths, tối đa 3 improvements, caption gợi ý <= 2 dòng, KHÔNG dùng dấu ngoặc kép thừa bên trong chuỗi):
@@ -212,12 +216,21 @@ def _extract_json_block(text: str) -> Dict[str, Any]:
         except Exception:
             pass
 
-    # Attempt 3: repair truncated JSON cleanly!
+    # Attempt 3: json-repair library (fixes unescaped Vietnamese quotes, missing commas, truncated JSON)
+    if json_repair is not None:
+        try:
+            repaired_obj = json_repair.loads(candidate)
+            if isinstance(repaired_obj, dict) and repaired_obj:
+                return repaired_obj
+        except Exception:
+            pass
+
+    # Attempt 4: manual truncated JSON repair
     repaired = _repair_truncated_json(candidate)
     try:
         return json.loads(repaired)
     except Exception:
-        # Attempt 4: step back to last complete comma before repairing
+        # Attempt 5: step back to last complete comma before repairing
         last_comma = candidate.rfind(",")
         if last_comma > 20:
             repaired2 = _repair_truncated_json(candidate[:last_comma])
@@ -248,11 +261,11 @@ def _normalize_score_result(data: Dict[str, Any], tech_info: Dict[str, Any], mod
     policy_risks = data.get("policy_risks") or []
 
     verdict = str(data.get("verdict") or "").upper().strip()
-    # Enforce consistent practical Meta standard: >=75, on-topic, no watermark, no severe policy risk => ĐẠT CHUẨN!
-    if overall >= 75 and rel_match and not has_wm and len(policy_risks) == 0:
+    # Enforce consistent practical Meta standard: >=70, on-topic, no third-party watermark, no policy risk => ĐẠT CHUẨN!
+    if overall >= 70 and rel_match and not has_wm and len(policy_risks) == 0:
         verdict = "ĐẠT CHUẨN"
     elif verdict not in {"ĐẠT CHUẨN", "CẦN CHỈNH SỬA", "KHÔNG ĐẠT"}:
-        if overall >= 75 and rel_match:
+        if overall >= 70 and rel_match:
             verdict = "CẦN CHỈNH SỬA"
         elif overall >= 55:
             verdict = "CẦN CHỈNH SỬA"
@@ -263,7 +276,7 @@ def _normalize_score_result(data: Dict[str, Any], tech_info: Dict[str, Any], mod
 
     ads_rec = str(data.get("ads_recommendation") or "").upper().strip()
     if ads_rec not in {"NÊN CHẠY ADS", "TEST NGÂN SÁCH NHỎ", "KHÔNG NÊN CHẠY ADS"}:
-        if verdict == "ĐẠT CHUẨN" and overall >= 80:
+        if verdict == "ĐẠT CHUẨN" and overall >= 76:
             ads_rec = "NÊN CHẠY ADS"
         elif verdict != "KHÔNG ĐẠT":
             ads_rec = "TEST NGÂN SÁCH NHỎ"

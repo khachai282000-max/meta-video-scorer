@@ -21,6 +21,32 @@ def _strip_accents(text: str) -> str:
     return "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
 
 
+def _shorten_vietnamese_query(query: str) -> str:
+    """Create a broader core Vietnamese query for later auto-rescan rounds when exact phrase runs low."""
+    q = re.sub(r"\s+", " ", (query or "").strip())
+    words = q.split(" ")
+    if len(words) <= 2:
+        return q
+    filler_phrases = [
+        r"\bcho\s+nữ\b", r"\bcho\s+nam\b", r"\bcho\s+bé\b", r"\bcho\s+be\b",
+        r"\bmẫu\s+mới\b", r"\bgiá\s+rẻ\b", r"\bcao\s+cấp\b", r"\bsiêu\s+đẹp\b",
+        r"\bthời\s+trang\b",
+    ]
+    shortened = q
+    for pat in filler_phrases:
+        cand = re.sub(pat, "", shortened, flags=re.IGNORECASE)
+        cand = re.sub(r"\s+", " ", cand).strip()
+        if len(cand.split(" ")) >= 2:
+            shortened = cand
+    # Also drop leading generic words like "set", "bộ", "mẫu" if >= 3 words remain
+    s_words = shortened.split(" ")
+    if len(s_words) >= 3 and _strip_accents(s_words[0]) in {"set", "bo", "mau", "video", "tim"}:
+        shortened = " ".join(s_words[1:])
+    if shortened.lower() == q.lower() and len(words) >= 4:
+        shortened = " ".join(words[:3])
+    return shortened.strip() or q
+
+
 def get_ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -65,31 +91,68 @@ def _search_tiktok_via_serper(
     limit: int,
     excluded: Set[str],
     seen: Set[str],
+    round_num: int = 1,
 ) -> List[Dict[str, str]]:
-    """Ultra-fast (0.3s) Google Search + Google Videos API via Serper.dev (never pass num>10 on site: queries!)."""
+    """Ultra-fast (0.3s) Google Search + Google Videos API via Serper.dev with multi-round pagination & query expansion."""
     if not api_key:
         return []
     found: List[Dict[str, str]] = []
-    # Mix Google Web Search (site:tiktok.com) + Google Videos (/videos) across pages for 15-25 exact TikTok videos!
+    core_q = _shorten_vietnamese_query(query)
     # IMPORTANT: Do NOT send `num: 20` with `site:` queries — Serper rejects it with HTTP 400!
-    if excluded:
-        # On repeat searches, prioritize fresh pages & review/product angles so we always find NEW TikTok videos
+    if round_num <= 1:
+        if excluded:
+            requests_plan = [
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} review", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/videos", {"q": f"{query} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 3}),
+                ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 2}),
+                ("https://google.serper.dev/search", {"q": f"{query} tiktok.com", "gl": "vn", "hl": "vi", "page": 1}),
+            ]
+        else:
+            requests_plan = [
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
+                ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/videos", {"q": f"{query} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"{query} tiktok.com", "gl": "vn", "hl": "vi", "page": 1}),
+                ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} review", "gl": "vn", "hl": "vi", "page": 1}),
+            ]
+    elif round_num == 2:
         requests_plan = [
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} review", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/videos", {"q": f"{query} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
             ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 3}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 4}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} mẫu mới", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} shop", "gl": "vn", "hl": "vi", "page": 1}),
             ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 2}),
-            ("https://google.serper.dev/search", {"q": f"{query} tiktok.com", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/videos", {"q": f"{query} mẫu mới tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+        ]
+    elif round_num == 3:
+        requests_plan = [
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} review", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/videos", {"q": f"{core_q} tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/videos", {"q": f"{core_q} review tiktok", "gl": "vn", "hl": "vi", "page": 2}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} xuhuong", "gl": "vn", "hl": "vi", "page": 1}),
+        ]
+    elif round_num == 4:
+        requests_plan = [
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} phối đồ", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} unbox", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} bán chạy", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 3}),
+            ("https://google.serper.dev/videos", {"q": f"{core_q} xuhuong tiktok", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 5}),
         ]
     else:
         requests_plan = [
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query}", "gl": "vn", "hl": "vi", "page": 2}),
-            ("https://google.serper.dev/videos", {"q": f"{query} tiktok", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/videos", {"q": f"{query} review tiktok", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"{query} tiktok.com", "gl": "vn", "hl": "vi", "page": 1}),
-            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {query} review", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 4}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q}", "gl": "vn", "hl": "vi", "page": 5}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} đẹp", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/search", {"q": f"site:tiktok.com {core_q} feedback", "gl": "vn", "hl": "vi", "page": 1}),
+            ("https://google.serper.dev/videos", {"q": f"{core_q} tiktok", "gl": "vn", "hl": "vi", "page": 3}),
+            ("https://google.serper.dev/search", {"q": f"{core_q} tiktok.com", "gl": "vn", "hl": "vi", "page": 2}),
         ]
 
     headers = {"X-API-KEY": api_key.strip(), "Content-Type": "application/json"}
@@ -116,14 +179,22 @@ def _search_tiktok_via_tavily(
     limit: int,
     excluded: Set[str],
     seen: Set[str],
+    round_num: int = 1,
 ) -> List[Dict[str, str]]:
-    """Monthly-renewing free search API via Tavily (1,000 free/month forever) — strictly filtered for relevance!"""
+    """Monthly-renewing free search API via Tavily (1,000 free/month forever) with multi-round expansion!"""
     if not api_key:
         return []
     found: List[Dict[str, str]] = []
-    q_variants = [f'"{query}" tiktok video', f"{query} review mẫu mới tiktok"]
-    if excluded:
-        random.shuffle(q_variants)
+    core_q = _shorten_vietnamese_query(query)
+    round_variants = {
+        1: [f'"{query}" tiktok video', f"{query} review mẫu mới tiktok"],
+        2: [f"{query} shop bán chạy tiktok", f"{query} xuhuong tiktok video"],
+        3: [f"{core_q} review tiktok video", f"{core_q} mẫu mới tiktok"],
+        4: [f"{core_q} phối đồ outfit tiktok", f"{core_q} unbox feedback tiktok"],
+        5: [f"{core_q} đẹp tiktok video", f"{core_q} shop tiktok"],
+    }
+    q_variants = round_variants.get(round_num, round_variants[5])
+    min_rel = 0.25 if round_num >= 3 else 0.34
 
     with httpx.Client(timeout=15.0) as client:
         for q_str in q_variants[:2]:
@@ -142,8 +213,14 @@ def _search_tiktok_via_tavily(
                     continue
                 items = resp.json().get("results") or []
                 batch = _extract_tiktok_links_from_items(items, query, excluded, seen, limit - len(found))
-                # Keep only items whose title/snippet actually relates to the query (drop random film/meme videos!)
-                on_topic = [b for b in batch if _compute_relevance(f"{b['title']} {b['snippet']}", query) >= 0.34]
+                # Keep only items whose title/snippet actually relates to the query or core query
+                on_topic = [
+                    b for b in batch
+                    if max(
+                        _compute_relevance(f"{b['title']} {b['snippet']}", query),
+                        _compute_relevance(f"{b['title']} {b['snippet']}", core_q),
+                    ) >= min_rel
+                ]
                 found.extend(on_topic)
                 if len(found) >= limit:
                     break
@@ -159,51 +236,57 @@ def _search_tiktok_urls_via_web(
     exclude_ids: Optional[Set[str]] = None,
     serper_api_key: str = "",
     tavily_api_key: str = "",
+    round_num: int = 1,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[Dict[str, str]]:
-    """Discover fresh public TikTok /video/ URLs using Serper -> Tavily -> free ddgs waterfall."""
+    """Discover fresh public TikTok /video/ URLs using Serper -> Tavily -> free ddgs waterfall across rounds."""
     excluded = exclude_ids or set()
     found: List[Dict[str, str]] = []
     seen: Set[str] = set()
+    core_q = _shorten_vietnamese_query(query)
+    round_tag = f" (Vòng {round_num})" if round_num > 1 else ""
 
     # 1. Serper.dev (fastest, 0.3s, 2,500 free)
     if serper_api_key.strip():
         if progress_cb:
-            progress_cb("⚡ Đang săn link TikTok siêu tốc qua Serper Google API...")
-        found.extend(_search_tiktok_via_serper(query, serper_api_key, limit, excluded, seen))
+            progress_cb(f"⚡ Đang săn link TikTok siêu tốc qua Serper Google API{round_tag}...")
+        found.extend(_search_tiktok_via_serper(query, serper_api_key, limit, excluded, seen, round_num=round_num))
         if len(found) >= limit:
             return found[:limit]
 
     # 2. Tavily (1,000 free/month renewing forever!)
     if tavily_api_key.strip() and len(found) < limit:
         if progress_cb:
-            progress_cb("🔍 Đang săn link TikTok qua Tavily API (1,000 lượt miễn phí/tháng)...")
-        found.extend(_search_tiktok_via_tavily(query, tavily_api_key, limit - len(found), excluded, seen))
+            progress_cb(f"🔍 Đang săn link TikTok qua Tavily API{round_tag}...")
+        found.extend(_search_tiktok_via_tavily(query, tavily_api_key, limit - len(found), excluded, seen, round_num=round_num))
         if len(found) >= limit:
             return found[:limit]
 
-    # 3. Free keyless ddgs fallback (<= 16s time budget)
+    # 3. Free keyless ddgs fallback (only when Serper+Tavily returned fewer than 6 links, to keep each round blazing fast!)
+    if (serper_api_key.strip() or tavily_api_key.strip()) and len(found) >= min(limit, 6):
+        return found[:limit]
     from ddgs import DDGS
     started = time.monotonic()
+    q_use = core_q if round_num >= 3 else query
 
     angles = [
-        f'site:tiktok.com {query} review video',
-        f'site:tiktok.com {query} xuhuong video',
-        f'site:tiktok.com {query} mẫu mới shop video',
-        f'site:tiktok.com {query} video',
+        f'site:tiktok.com {q_use} review video',
+        f'site:tiktok.com {q_use} xuhuong video',
+        f'site:tiktok.com {q_use} mẫu mới shop video',
+        f'site:tiktok.com {q_use} video',
     ]
-    if excluded:
+    if excluded or round_num > 1:
         extra = [
-            f'site:tiktok.com {query} phối đồ outfit video',
-            f'site:tiktok.com {query} unbox feedback video',
-            f'site:tiktok.com {query} 2026 bán chạy video',
+            f'site:tiktok.com {q_use} phối đồ outfit video',
+            f'site:tiktok.com {q_use} unbox feedback video',
+            f'site:tiktok.com {q_use} bán chạy video',
         ]
         random.shuffle(extra)
         angles = extra[:2] + angles[:2]
 
     attempts = [(q_expr, "google") for q_expr in angles] + [
-        (f'site:tiktok.com {query} video', "duckduckgo"),
-        (f'site:tiktok.com {query} video', "bing"),
+        (f'site:tiktok.com {q_use} video', "duckduckgo"),
+        (f'site:tiktok.com {q_use} video', "bing"),
     ]
 
     for sq, backend in attempts:
@@ -246,7 +329,7 @@ def _compute_relevance(text: str, query: str) -> float:
     return hits / len(tokens)
 
 
-def _probe_tiktok_viral_meta(item: Dict[str, str], query: str = "") -> Optional[Dict[str, Any]]:
+def _probe_tiktok_viral_meta(item: Dict[str, str], query: str = "", core_query: str = "") -> Optional[Dict[str, Any]]:
     """Fast metadata-only lookup (download=False): skips TikTok Photo Slideshows & scores relevance+views."""
     url = item["url"]
     opts = {
@@ -275,7 +358,9 @@ def _probe_tiktok_viral_meta(item: Dict[str, str], query: str = "") -> Optional[
         title = info.get("title") or item.get("title") or "TikTok Video"
         desc = info.get("description") or item.get("snippet", "")
         combined_text = f"{title} {desc} {item.get('title', '')}"
-        relevance = _compute_relevance(combined_text, query)
+        rel_exact = _compute_relevance(combined_text, query)
+        rel_core = _compute_relevance(combined_text, core_query) * 0.9 if (core_query and core_query.lower() != query.lower()) else 0.0
+        relevance = max(rel_exact, rel_core)
         low_title = title.lower()
         meme_penalty = 0.15 if ("#capcut" in low_title and relevance < 0.5) else 1.0
 
@@ -316,28 +401,32 @@ def search_videos(
     exclude_ids: Optional[Set[str]] = None,
     serper_api_key: str = "",
     tavily_api_key: str = "",
+    round_num: int = 1,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Search for fresh videos matching `query` from selected source, automatically skipping `exclude_ids`.
-    Supports `tiktok_only` (strict TikTok, no YouTube fallback) and `tiktok` (TikTok + YouTube backup).
+    Supports `tiktok_only` (strict TikTok, no YouTube fallback) and multi-round auto-expansion (`round_num=1..5`).
     """
     query = query.strip()
     if not query:
         return []
 
+    core_q = _shorten_vietnamese_query(query)
     excluded = set(exclude_ids or set())
     if progress_cb:
         mode_txt = "lên xu hướng (nhiều view nhất)" if trending_only else "nhanh"
-        dedup_txt = f" (bỏ qua {len(excluded)} video đã chấm trước đó)" if excluded else ""
-        progress_cb(f'Đang tìm video MỚI {mode_txt} cho chủ đề "{query}"{dedup_txt}...')
+        dedup_txt = f" (bỏ qua {len(excluded)} video đã chấm)" if excluded else ""
+        r_txt = f" [Vòng {round_num}]" if round_num > 1 else ""
+        progress_cb(f'Đang tìm video MỚI {mode_txt}{r_txt} cho chủ đề "{query}"{dedup_txt}...')
 
     results: List[Dict[str, Any]] = []
 
     if source in {"tiktok", "tiktok_only"}:
-        pool_size = min(22, max(max_results * 2, 16)) if trending_only else min(18, max(max_results * 2, 12))
+        pool_size = min(24, max(max_results * 2, 16)) if trending_only else min(18, max(max_results * 2, 12))
         if progress_cb:
-            progress_cb(f'Đang quét nguồn video TikTok mới cho từ khóa "{query}"...')
+            expand_note = f' (mở rộng sang "{core_q}")' if (round_num >= 3 and core_q.lower() != query.lower()) else ""
+            progress_cb(f'Đang quét nguồn video TikTok mới cho từ khóa "{query}"{expand_note}...')
         tiktok_items = _search_tiktok_urls_via_web(
             query,
             limit=pool_size,
@@ -345,6 +434,7 @@ def search_videos(
             exclude_ids=excluded,
             serper_api_key=serper_api_key,
             tavily_api_key=tavily_api_key,
+            round_num=round_num,
             progress_cb=progress_cb,
         )
 
@@ -353,7 +443,7 @@ def search_videos(
                 progress_cb(f"Tìm thấy {len(tiktok_items)} ứng viên TikTok — đang lọc nhanh lượt xem & độ khớp chủ đề (0 tốn token AI)...")
             enriched: List[Dict[str, Any]] = []
             with ThreadPoolExecutor(max_workers=5) as ex:
-                futures = [ex.submit(_probe_tiktok_viral_meta, it, query) for it in tiktok_items]
+                futures = [ex.submit(_probe_tiktok_viral_meta, it, query, core_q) for it in tiktok_items]
                 for fut in as_completed(futures):
                     res = fut.result()
                     if res:
@@ -365,7 +455,8 @@ def search_videos(
                 if (r.get("duration") is None or (4 <= float(r["duration"]) <= max_duration))
                 and not ("#capcut" in (r.get("title") or "").lower() and r.get("relevance", 0) < 0.5)
             ]
-            on_topic_only = [r for r in dur_ok if r.get("relevance", 0) >= 0.34]
+            min_rel = 0.25 if round_num >= 3 else 0.34
+            on_topic_only = [r for r in dur_ok if r.get("relevance", 0) >= min_rel]
             if on_topic_only:
                 dur_ok = on_topic_only
             elif not dur_ok:
@@ -426,9 +517,14 @@ def search_videos(
 
     # YouTube Shorts / YouTube Short Videos via yt-dlp with native YouTube Short-Duration filter (sp=EgIYAQ==)
     fetch_count = max(max_results * 6, 28)
-    yt_variants = [query, f"{query} review", f"{query} mẫu mới", f"{query} phối đồ"]
-    if excluded:
-        # Rotate extra YouTube queries first on repeat searches so fresh Shorts appear!
+    yt_by_round = {
+        1: [query, f"{query} review", f"{query} mẫu mới", f"{query} phối đồ"],
+        2: [f"{query} shop", f"{query} xuhuong", f"{query} đẹp", f"{query} unbox"],
+        3: [core_q, f"{core_q} review", f"{core_q} mẫu mới", f"{core_q} phối đồ"],
+        4: [f"{core_q} bán chạy", f"{core_q} outfit", f"{core_q} xuhuong", f"{core_q} 2026"],
+    }
+    yt_variants = list(yt_by_round.get(round_num, yt_by_round[4]))
+    if excluded and round_num == 1:
         tail = yt_variants[1:]
         random.shuffle(tail)
         yt_variants = [tail[0], query, *tail[1:]]
