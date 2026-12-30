@@ -18,6 +18,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from services.auth_store import AuthStore
+from services.fashion_trends import (
+    TREND_CATEGORIES,
+    get_fashion_trends,
+    start_trends_background_refresher,
+)
 from services.image_editor import analyze_and_plan_image_edit
 from services.meta_scorer import (
     PROVIDER_PRESETS,
@@ -753,6 +758,15 @@ class AdminImportUsersRequest(BaseModel):
     users_json: str = ""
 
 
+class TrendRefreshRequest(BaseModel):
+    category: str = "all"
+
+
+@app.on_event("startup")
+def _on_startup():
+    start_trends_background_refresher(DATA_DIR, _load_config)
+
+
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "version": "1.2.0"}
@@ -1205,6 +1219,24 @@ async def ai_edit_image_endpoint(
     if last_err:
         raise HTTPException(status_code=502, detail=f"AI phân tích ảnh gặp lỗi: {last_err}")
     raise HTTPException(status_code=400, detail="Chưa có API Key AI trong phần Cài đặt.")
+
+
+@app.get("/api/trends")
+def api_get_trends(category: str = "all", force: bool = False):
+    cfg = _load_config()
+    try:
+        return get_fashion_trends(data_dir=DATA_DIR, cfg=cfg, category=category, force=force)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/trends/refresh")
+def api_refresh_trends(req: TrendRefreshRequest):
+    cfg = _load_config()
+    try:
+        return get_fashion_trends(data_dir=DATA_DIR, cfg=cfg, category=req.category or "all", force=True)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @app.get("/api/seen/count")
