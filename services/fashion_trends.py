@@ -4,11 +4,13 @@ import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
+import yt_dlp
 
 from services.meta_scorer import PROVIDER_PRESETS, _extract_json_block, _resolve_model_for_provider
 
@@ -21,11 +23,15 @@ TREND_CATEGORIES: Dict[str, Dict[str, Any]] = {
         "key": "all",
         "label": "🔥 Tất cả thời trang",
         "short_label": "Tất cả",
-        "desc": "Tổng hợp Top xu hướng thời trang bán chạy & viral nhất Việt Nam hôm nay (Nữ, Trẻ em, Nam, Theo mùa)",
-        "serper_queries": [
-            ("search", "site:tiktok.com/@ xu hướng thời trang bán chạy", "qdr:w"),
-            ("videos", "thời trang lên xu hướng bán chạy tiktok", "qdr:w"),
-            ("search", "xu hướng thời trang việt nam nổi bật", "qdr:w"),
+        "desc": "Tổng hợp xu hướng thời trang Việt Nam có bằng chứng video TikTok thật (lượt xem, tim, bình luận thật) và giá thị trường Shopee/VN",
+        "serper_tiktok": [
+            ("search", "site:tiktok.com/@ thời trang bán chạy xuhuong", "qdr:w"),
+            ("videos", "site:tiktok.com thời trang mẫu mới review", "qdr:w"),
+            ("search", "inurl:tiktok.com inurl:video quần áo bán chạy", "qdr:w"),
+        ],
+        "shopping_queries": [
+            "quần áo thời trang nữ hot trend bán chạy",
+            "áo khoác quần nỉ thời trang mùa đông tết",
         ],
         "rss_queries": [
             "xu hướng thời trang Việt Nam",
@@ -36,26 +42,34 @@ TREND_CATEGORIES: Dict[str, Dict[str, Any]] = {
         "key": "women",
         "label": "👗 Thời trang nữ",
         "short_label": "Thời trang nữ",
-        "desc": "Váy đầm, áo khoác nữ, đồ bộ mặc nhà, thời trang công sở, đồ lót nữ đang lên xu hướng",
-        "serper_queries": [
-            ("search", "site:tiktok.com/@ thời trang nữ mẫu mới xu hướng", "qdr:w"),
-            ("videos", "váy áo khoác đồ bộ nữ hot trend tiktok", "qdr:w"),
-            ("search", "site:tiktok.com/@ đồ lót áo ngực nữ bán chạy", "qdr:m"),
+        "desc": "Váy đầm, áo khoác nữ, đồ bộ mặc nhà, công sở, áo len, đồ lót nữ — kiểm chứng view thật từ TikTok VN",
+        "serper_tiktok": [
+            ("search", "site:tiktok.com/@ thời trang nữ mẫu mới bán chạy", "qdr:w"),
+            ("videos", "site:tiktok.com váy áo khoác nữ review", "qdr:w"),
+            ("search", "inurl:tiktok.com inurl:video đồ bộ nữ áo len nữ", "qdr:w"),
+        ],
+        "shopping_queries": [
+            "váy đầm áo khoác nữ bán chạy",
+            "đồ bộ nữ áo len thời trang nữ",
         ],
         "rss_queries": [
             "xu hướng thời trang nữ Việt Nam",
-            "áo khoác váy nữ hot trend",
+            "váy áo khoác nữ hot trend",
         ],
     },
     "kids": {
         "key": "kids",
         "label": "👶 Thời trang trẻ em",
         "short_label": "Trẻ em",
-        "desc": "Đồ bộ bé trai/bé gái, áo phao trẻ em, set đồ đi học, đi chơi, thu đông cho bé",
-        "serper_queries": [
+        "desc": "Đồ bộ bé trai/bé gái, áo phao trẻ em, set thu đông, đồ Tết cho bé — kiểm chứng view thật từ TikTok VN",
+        "serper_tiktok": [
             ("search", "site:tiktok.com/@ quần áo trẻ em mẫu mới bán chạy", "qdr:w"),
-            ("videos", "đồ bộ trẻ em áo khoác cho bé hot tiktok", "qdr:w"),
-            ("search", "site:tiktok.com/@ set đồ cho bé xu hướng", "qdr:m"),
+            ("videos", "site:tiktok.com đồ bộ trẻ em set cho bé", "qdr:w"),
+            ("search", "inurl:tiktok.com inurl:video thời trang trẻ em cho bé", "qdr:w"),
+        ],
+        "shopping_queries": [
+            "quần áo trẻ em đồ bộ cho bé bán chạy",
+            "set đồ thu đông áo phao trẻ em",
         ],
         "rss_queries": [
             "thời trang trẻ em xu hướng",
@@ -66,11 +80,15 @@ TREND_CATEGORIES: Dict[str, Dict[str, Any]] = {
         "key": "men",
         "label": "👔 Thời trang nam",
         "short_label": "Thời trang nam",
-        "desc": "Áo khoác nam, quần nỉ, quần jean/kaki, áo thun, phối đồ streetwear & công sở nam",
-        "serper_queries": [
-            ("search", "site:tiktok.com/@ thời trang nam phối đồ xu hướng", "qdr:w"),
-            ("videos", "áo khoác quần nỉ nam hot trend tiktok", "qdr:w"),
-            ("search", "site:tiktok.com/@ outfit nam bán chạy streetwear", "qdr:m"),
+        "desc": "Áo khoác nam, quần nỉ, quần jean/kaki, hoodie, streetwear & công sở nam — kiểm chứng view thật từ TikTok VN",
+        "serper_tiktok": [
+            ("search", "site:tiktok.com/@ thời trang nam phối đồ bán chạy", "qdr:w"),
+            ("videos", "site:tiktok.com áo khoác quần nỉ nam review", "qdr:w"),
+            ("search", "inurl:tiktok.com inurl:video outfit nam quần áo nam", "qdr:w"),
+        ],
+        "shopping_queries": [
+            "áo khoác nam quần nỉ nam bán chạy",
+            "quần jean áo hoodie thời trang nam",
         ],
         "rss_queries": [
             "xu hướng thời trang nam Việt Nam",
@@ -81,8 +99,9 @@ TREND_CATEGORIES: Dict[str, Dict[str, Any]] = {
         "key": "seasonal",
         "label": "🗓️ Theo mùa / Dịp lễ",
         "short_label": "Theo mùa / Dịp lễ",
-        "desc": "Sản phẩm theo đúng thời tiết & dịp lễ sắp tới tại Việt Nam (Mùa đông, Tết, Lễ hội, Đi biển...)",
-        "serper_queries": [],  # Dynamically built from current VN month!
+        "desc": "Sản phẩm ăn theo đúng thời tiết & dịp lễ sắp tới tại Việt Nam — kiểm chứng view thật từ TikTok VN",
+        "serper_tiktok": [],
+        "shopping_queries": [],
         "rss_queries": [],
     },
 }
@@ -97,47 +116,166 @@ def _now_vn() -> datetime:
     return datetime.now(VN_TZ)
 
 
-def _season_context_vn(now_vn: datetime) -> Tuple[str, List[Tuple[str, str, str]], List[str]]:
-    """Return current Vietnamese fashion season context + seasonal queries based on real-time VN month."""
+def _season_context_vn(now_vn: datetime) -> Tuple[str, List[Tuple[str, str, str]], List[str], List[str]]:
+    """Return real-time Vietnamese fashion season context + TikTok, Shopping, and RSS queries."""
     m = now_vn.month
     d = now_vn.day
     if m == 12 or (m == 1 and d <= 28):
-        ctx = f"Tháng {m}/{now_vn.year} — Cao điểm MÙA ĐÔNG (giữ ấm, áo phao, quần nỉ lót lông, áo len, áo giữ nhiệt) và cao điểm sắm ĐỒ TẾT (áo dài cách tân, váy đỏ, set đi chơi Tết)."
-        serper_q = [
-            ("search", "site:tiktok.com/@ quần áo mùa đông giữ ấm bán chạy", "qdr:w"),
-            ("videos", "áo dài tết đồ đi chơi tết hot trend tiktok", "qdr:w"),
-            ("search", "site:tiktok.com/@ áo khoác phao quần nỉ lót lông", "qdr:w"),
+        ctx = (
+            f"Tháng {m}/{now_vn.year} — Cao điểm MÙA ĐÔNG (áo phao, quần nỉ lót lông, áo len, áo giữ nhiệt) "
+            f"và cao điểm sắm ĐỒ TẾT (áo dài cách tân, váy đỏ, set đi chơi Tết cho nữ & bé)."
+        )
+        tt_q = [
+            ("search", "site:tiktok.com/@ áo dài tết đồ đi chơi tết", "qdr:w"),
+            ("videos", "site:tiktok.com quần áo mùa đông giữ ấm", "qdr:w"),
+            ("search", "inurl:tiktok.com inurl:video quần nỉ lót lông áo khoác phao", "qdr:w"),
+        ]
+        shop_q = [
+            "áo dài cách tân tết bán chạy",
+            "áo khoác phao quần nỉ lót lông mùa đông",
         ]
         rss_q = ["thời trang mùa đông bán chạy", "áo dài Tết xu hướng"]
     elif m in {2, 3, 4}:
-        ctx = f"Tháng {m}/{now_vn.year} — Thời trang ĐẦU XUÂN / GIAO MÙA & Du lịch lễ 30/4 (áo cardigan mỏng, váy hoa nhí, sơ mi kiểu, đồ đi chơi du lịch)."
-        serper_q = [
+        ctx = f"Tháng {m}/{now_vn.year} — Thời trang ĐẦU XUÂN / GIAO MÙA & Du lịch lễ 30/4 (cardigan mỏng, váy hoa nhí, sơ mi kiểu, đồ đi biển sớm)."
+        tt_q = [
             ("search", "site:tiktok.com/@ thời trang mùa xuân du lịch mẫu mới", "qdr:w"),
-            ("videos", "váy đi du lịch phối đồ mùa xuân tiktok", "qdr:w"),
-            ("search", "site:tiktok.com/@ áo sơ mi kiểu cardigan mỏng bán chạy", "qdr:m"),
+            ("videos", "site:tiktok.com váy đi du lịch phối đồ mùa xuân", "qdr:w"),
+            ("search", "inurl:tiktok.com inurl:video sơ mi kiểu cardigan mỏng", "qdr:w"),
         ]
+        shop_q = ["váy đi du lịch mùa xuân bán chạy", "áo cardigan sơ mi kiểu nữ"]
         rss_q = ["thời trang mùa xuân Việt Nam", "váy đi du lịch hot trend"]
     elif m in {5, 6, 7, 8}:
-        ctx = f"Tháng {m}/{now_vn.year} — Cao điểm MÙA HÈ & ĐI BIỂN (áo chống nắng UV, váy maxi đi biển, đồ bộ lanh/cotton mát, quần short, áo thun mát)."
-        serper_q = [
+        ctx = f"Tháng {m}/{now_vn.year} — Cao điểm MÙA HÈ & ĐI BIỂN (áo chống nắng UV, váy maxi đi biển, đồ bộ lanh/cotton mát, quần short)."
+        tt_q = [
             ("search", "site:tiktok.com/@ thời trang mùa hè đi biển chống nắng", "qdr:w"),
-            ("videos", "váy đi biển áo chống nắng hot trend tiktok", "qdr:w"),
-            ("search", "site:tiktok.com/@ đồ bộ mùa hè cotton bán chạy", "qdr:m"),
+            ("videos", "site:tiktok.com váy đi biển áo chống nắng review", "qdr:w"),
+            ("search", "inurl:tiktok.com inurl:video đồ bộ mùa hè cotton mát", "qdr:w"),
         ]
+        shop_q = ["áo chống nắng UV váy maxi đi biển", "đồ bộ lanh cotton mùa hè bán chạy"]
         rss_q = ["thời trang mùa hè đi biển Việt Nam", "áo chống nắng xu hướng"]
-    else:  # Sep, Oct, Nov
-        ctx = f"Tháng {m}/{now_vn.year} — Thời trang THU ĐÔNG & GIAO MÙA (áo len mỏng, cardigan, blazer, hoodie, quần ống rộng, set thu đông cho bé & nữ)."
-        serper_q = [
+    else:
+        ctx = f"Tháng {m}/{now_vn.year} — Thời trang THU ĐÔNG & GIAO MÙA (áo len mỏng, cardigan, blazer, hoodie, quần ống rộng, set thu đông)."
+        tt_q = [
             ("search", "site:tiktok.com/@ thời trang thu đông mẫu mới xu hướng", "qdr:w"),
-            ("videos", "set đồ thu đông blazer hoodie hot trend tiktok", "qdr:w"),
-            ("search", "site:tiktok.com/@ áo khoác thu đông bán chạy", "qdr:m"),
+            ("videos", "site:tiktok.com set đồ thu đông blazer hoodie", "qdr:w"),
+            ("search", "inurl:tiktok.com inurl:video áo khoác thu đông bán chạy", "qdr:w"),
         ]
+        shop_q = ["set đồ thu đông áo len mỏng bán chạy", "áo khoác blazer hoodie thu đông"]
         rss_q = ["thời trang thu đông Việt Nam", "áo khoác thu đông hot trend"]
-    return ctx, serper_q, rss_q
+    return ctx, tt_q, shop_q, rss_q
 
 
-def _fetch_google_news_rss(queries: List[str], max_items: int = 8) -> List[Dict[str, str]]:
-    """100% free, unlimited real-time Vietnamese fashion news signals via Google News RSS."""
+def _parse_vnd_price(price_str: str) -> Optional[int]:
+    """Extract numeric VND integer from strings like '135.000 ₫' or '199,000 VND'."""
+    if not price_str:
+        return None
+    s = re.sub(r"[^\d]", "", price_str)
+    if not s:
+        return None
+    val = int(s)
+    # Sanity check: realistic VN fashion item price 15,000 VND - 15,000,000 VND
+    if 15_000 <= val <= 15_000_000:
+        return val
+    return None
+
+
+def _fmt_vnd_short(amount: int) -> str:
+    if amount >= 1_000_000:
+        return f"{amount / 1_000_000:.2f}Tr".rstrip("0").rstrip(".") + "đ"
+    return f"{int(round(amount / 1000))}K"
+
+
+def _probe_tiktok_real_metrics(item: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Fetch 100% REAL TikTok metrics (views, likes, comments, shares, upload date, author, caption) via yt-dlp metadata-only."""
+    url = item.get("url") or ""
+    if not url or "/photo/" in url.lower():
+        return None
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "socket_timeout": 6,
+        "retries": 0,
+        "extractor_retries": 0,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if not info:
+            return None
+        views = int(info.get("view_count") or 0)
+        likes = int(info.get("like_count") or 0)
+        comments = int(info.get("comment_count") or 0)
+        reposts = int(info.get("repost_count") or 0)
+        duration = int(round(float(info.get("duration") or 0)))
+        ts = info.get("timestamp")
+        upload_date_vn = ""
+        age_days = 0
+        if ts:
+            try:
+                dt = datetime.fromtimestamp(float(ts), tz=VN_TZ)
+                upload_date_vn = dt.strftime("%d/%m/%Y")
+                age_days = max(1, (_now_vn() - dt).days)
+            except Exception:
+                pass
+        elif info.get("upload_date") and len(str(info["upload_date"])) == 8:
+            ud = str(info["upload_date"])
+            upload_date_vn = f"{ud[6:8]}/{ud[4:6]}/{ud[0:4]}"
+
+        er = round(((likes + comments * 4 + reposts * 5) / max(views, 1)) * 100, 2) if views > 0 else 0.0
+        views_per_day = int(round(views / max(age_days, 1))) if (views > 0 and age_days > 0) else views
+
+        vid_m = re.search(r"/video/(\d+)", url)
+        vid_id = str(info.get("id") or (vid_m.group(1) if vid_m else ""))
+        uploader = (info.get("uploader") or info.get("creator") or "").strip()
+        if uploader and not uploader.startswith("@"):
+            uploader = f"@{uploader}"
+        title = (info.get("title") or info.get("description") or item.get("title") or "").strip()
+        desc = (info.get("description") or item.get("snippet") or "").strip()
+        if not title:
+            return None
+        return {
+            "id": vid_id,
+            "url": url,
+            "title": title[:160],
+            "description": desc[:220],
+            "uploader": uploader,
+            "views": views,
+            "likes": likes,
+            "comments": comments,
+            "reposts": reposts,
+            "engagement_rate": er,
+            "views_per_day": views_per_day,
+            "duration": duration,
+            "upload_date_vn": upload_date_vn,
+            "age_days": age_days,
+        }
+    except Exception:
+        return None
+
+
+def _fetch_google_trends_vn(max_items: int = 12) -> List[Dict[str, str]]:
+    """Fetch official real-time Google Trends Vietnam RSS feed (100% free, zero API key)."""
+    out: List[Dict[str, str]] = []
+    try:
+        with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+            r = client.get("https://trends.google.com/trending/rss?geo=VN", headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code != 200:
+                return []
+            root = ET.fromstring(r.text)
+            ns = {"ht": "https://trends.google.com/trending/rss"}
+            for item in root.findall(".//item")[:max_items]:
+                title = (item.findtext("title") or "").strip()
+                traffic = (item.findtext("ht:approx_traffic", namespaces=ns) or "").strip()
+                if title:
+                    out.append({"keyword": title, "traffic": traffic})
+    except Exception:
+        pass
+    return out
+
+
+def _fetch_google_news_rss(queries: List[str], max_items: int = 6) -> List[Dict[str, str]]:
+    """100% free, unlimited real-time Vietnamese fashion news headlines via Google News RSS."""
     out: List[Dict[str, str]] = []
     seen_titles = set()
     with httpx.Client(timeout=8.0, follow_redirects=True) as client:
@@ -148,12 +286,13 @@ def _fetch_google_news_rss(queries: List[str], max_items: int = 8) -> List[Dict[
                 if r.status_code != 200:
                     continue
                 root = ET.fromstring(r.text)
-                for item in root.findall(".//item")[:6]:
+                for item in root.findall(".//item")[:5]:
                     title = (item.findtext("title") or "").strip()
+                    link = (item.findtext("link") or "").strip()
                     pub = (item.findtext("pubDate") or "").strip()
                     if title and title not in seen_titles:
                         seen_titles.add(title)
-                        out.append({"source": "Google News VN", "title": title, "snippet": pub, "url": ""})
+                        out.append({"title": title, "link": link, "published": pub})
                         if len(out) >= max_items:
                             return out
             except Exception:
@@ -161,146 +300,303 @@ def _fetch_google_news_rss(queries: List[str], max_items: int = 8) -> List[Dict[
     return out
 
 
-def _collect_live_fashion_signals(
+def _fetch_real_vn_shopping_prices(
+    queries: List[str],
+    serper_key: str,
+    max_items: int = 36,
+) -> List[Dict[str, Any]]:
+    """Fetch real Vietnamese market prices (Shopee, Lazada, TikTok Shop, VN brands) via Serper Google Shopping VN."""
+    if not serper_key.strip():
+        return []
+    headers = {"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"}
+    products: List[Dict[str, Any]] = []
+    seen = set()
+    with httpx.Client(timeout=10.0) as client:
+        for q in queries[:2]:
+            try:
+                r = client.post(
+                    "https://google.serper.dev/shopping",
+                    headers=headers,
+                    json={"q": q, "gl": "vn", "hl": "vi"},
+                )
+                if r.status_code != 200:
+                    continue
+                for it in (r.json().get("shopping") or [])[:22]:
+                    title = (it.get("title") or "").strip()
+                    price_raw = (it.get("price") or "").strip()
+                    price_vnd = _parse_vnd_price(price_raw)
+                    source = (it.get("source") or "").strip()
+                    link = (it.get("link") or "").strip()
+                    if not title or not price_vnd:
+                        continue
+                    key = f"{title[:40].lower()}|{price_vnd}"
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    products.append({
+                        "title": title[:110],
+                        "price": price_raw,
+                        "price_vnd": price_vnd,
+                        "source": source or "Thị trường VN",
+                        "link": link,
+                    })
+                    if len(products) >= max_items:
+                        return products
+            except Exception:
+                continue
+    return products
+
+
+def _collect_verified_fashion_dataset(
     category: str,
     serper_key: str = "",
     tavily_key: str = "",
-) -> Tuple[List[Dict[str, str]], str]:
-    """Gather real-time Vietnamese fashion signals from Serper (past 7 days) / Tavily / Google News RSS."""
+) -> Dict[str, Any]:
+    """
+    Collect 100% VERIFIED REAL DATA:
+    1. Real TikTok VN videos from the past 7 days, probed in parallel for EXACT views, likes, comments, upload date, author.
+    2. Real VN market prices (Shopee, Lazada, VN brands) via Serper Shopping VN.
+    3. Official Google Trends VN RSS + Google News VN fashion headlines.
+    """
     now_vn = _now_vn()
-    season_ctx, season_serper, season_rss = _season_context_vn(now_vn)
+    season_ctx, season_tt, season_shop, season_rss = _season_context_vn(now_vn)
     cat_cfg = TREND_CATEGORIES.get(category, TREND_CATEGORIES["all"])
 
-    serper_queries = season_serper if category == "seasonal" else list(cat_cfg["serper_queries"])
+    tt_queries = season_tt if category == "seasonal" else list(cat_cfg["serper_tiktok"])
+    shop_queries = season_shop if category == "seasonal" else list(cat_cfg["shopping_queries"])
     rss_queries = season_rss if category == "seasonal" else list(cat_cfg["rss_queries"])
 
-    signals: List[Dict[str, str]] = []
-    seen_urls = set()
+    raw_tiktok_candidates: List[Dict[str, str]] = []
+    seen_tt_urls = set()
 
-    # 1. Serper Google Search & Videos filtered by recency (qdr:w / qdr:m) — fast ~0.4s per call!
+    # 1. Discover real TikTok VN video URLs IN PARALLEL (~1-2s total!)
     if serper_key.strip():
         headers = {"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"}
-        with httpx.Client(timeout=10.0) as client:
-            for ep, q_str, tbs in serper_queries[:3]:
-                try:
-                    payload: Dict[str, Any] = {"q": q_str, "gl": "vn", "hl": "vi", "tbs": tbs}
-                    r = client.post(f"https://google.serper.dev/{ep}", headers=headers, json=payload)
-                    if r.status_code != 200:
-                        continue
-                    body = r.json()
-                    items = body.get("videos") or body.get("organic") or []
-                    for it in items[:7]:
-                        title = (it.get("title") or "").replace(" | TikTok", "").strip()
-                        snippet = (it.get("snippet") or "").strip()
-                        link = (it.get("link") or "").strip()
-                        date_str = (it.get("date") or "").strip()
-                        if not title:
-                            continue
-                        is_tt = bool(re.search(r"tiktok\.com/@[A-Za-z0-9._-]+/video/\d+", link))
-                        clean_url = link if is_tt else ""
-                        if clean_url and clean_url in seen_urls:
-                            continue
-                        if clean_url:
-                            seen_urls.add(clean_url)
-                        signals.append({
-                            "source": "TikTok Trend VN" if is_tt else "Google VN",
-                            "title": title[:110],
-                            "snippet": f"{date_str} · {snippet[:140]}".strip(" ·"),
-                            "url": clean_url,
-                        })
-                except Exception:
-                    continue
 
-    # 2. Tavily fallback if Serper returned too few signals
-    if len(signals) < 5 and tavily_key.strip():
-        q_tavily = f"{cat_cfg['short_label']} thời trang hot trend bán chạy TikTok Việt Nam {now_vn.year}"
+        def _fetch_serper_tt(ep_q_tbs):
+            ep, q_str, tbs = ep_q_tbs
+            out_batch = []
+            try:
+                with httpx.Client(timeout=8.0) as client:
+                    r = client.post(
+                        f"https://google.serper.dev/{ep}",
+                        headers=headers,
+                        json={"q": q_str, "gl": "vn", "hl": "vi", "tbs": tbs, "page": 1},
+                    )
+                    if r.status_code == 200:
+                        body = r.json()
+                        for it in (body.get("videos") or body.get("organic") or []):
+                            link = (it.get("link") or "").strip()
+                            m = re.search(r"(https?://(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9._-]+/video/(\d+))", link)
+                            if m:
+                                clean_u = m.group(1).replace("://m.tiktok.com/", "://www.tiktok.com/")
+                                out_batch.append({
+                                    "url": clean_u,
+                                    "id": m.group(2),
+                                    "title": (it.get("title") or "").replace(" | TikTok", "").strip(),
+                                    "snippet": (it.get("snippet") or "").strip(),
+                                })
+            except Exception:
+                pass
+            return out_batch
+
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            for batch in ex.map(_fetch_serper_tt, tt_queries[:3]):
+                for cand in batch:
+                    if cand["url"] not in seen_tt_urls:
+                        seen_tt_urls.add(cand["url"])
+                        raw_tiktok_candidates.append(cand)
+
+    # Tavily supplement if fewer than 8 TikTok links found
+    if len(raw_tiktok_candidates) < 8 and tavily_key.strip():
         try:
-            with httpx.Client(timeout=12.0) as client:
+            with httpx.Client(timeout=9.0) as client:
                 r = client.post(
                     "https://api.tavily.com/search",
                     json={
                         "api_key": tavily_key.strip(),
-                        "query": q_tavily,
-                        "max_results": 10,
+                        "query": f"{cat_cfg['short_label']} thời trang bán chạy tiktok Việt Nam",
+                        "include_domains": ["tiktok.com"],
+                        "max_results": 12,
                         "search_depth": "basic",
                         "days": 14,
                     },
                 )
                 if r.status_code == 200:
-                    for it in (r.json().get("results") or [])[:8]:
+                    for it in r.json().get("results") or []:
                         link = (it.get("url") or "").strip()
-                        is_tt = bool(re.search(r"tiktok\.com/@[A-Za-z0-9._-]+/video/\d+", link))
-                        signals.append({
-                            "source": "TikTok Trend VN" if is_tt else "Web VN",
-                            "title": (it.get("title") or "")[:110],
-                            "snippet": (it.get("content") or "")[:140],
-                            "url": link if is_tt else "",
+                        m = re.search(r"(https?://(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9._-]+/video/(\d+))", link)
+                        if not m:
+                            continue
+                        clean_u = m.group(1).replace("://m.tiktok.com/", "://www.tiktok.com/")
+                        if clean_u in seen_tt_urls:
+                            continue
+                        seen_tt_urls.add(clean_u)
+                        raw_tiktok_candidates.append({
+                            "url": clean_u,
+                            "id": m.group(2),
+                            "title": (it.get("title") or "").replace(" | TikTok", "").strip(),
+                            "snippet": (it.get("content") or "").strip(),
                         })
         except Exception:
             pass
 
-    # 3. Always enrich with 100% free Google News VN RSS (0 quota!)
-    signals.extend(_fetch_google_news_rss(rss_queries, max_items=6))
-    return signals[:24], season_ctx
+    # 2. Run ALL probes in parallel with a strict 14s ceiling so slow sockets NEVER hang!
+    verified_videos: List[Dict[str, Any]] = []
+    shopping_items: List[Dict[str, Any]] = []
+    google_trends_vn: List[Dict[str, str]] = []
+    news_items: List[Dict[str, str]] = []
+
+    ex = ThreadPoolExecutor(max_workers=12)
+    try:
+        vid_futs = [ex.submit(_probe_tiktok_real_metrics, cand) for cand in raw_tiktok_candidates[:12]]
+        shop_fut = ex.submit(_fetch_real_vn_shopping_prices, shop_queries, serper_key, 36)
+        gt_fut = ex.submit(_fetch_google_trends_vn, 10)
+        news_fut = ex.submit(_fetch_google_news_rss, rss_queries, 6)
+
+        try:
+            for fut in as_completed(vid_futs, timeout=14.0):
+                try:
+                    res = fut.result()
+                    if res and res.get("id"):
+                        verified_videos.append(res)
+                except Exception:
+                    pass
+        except Exception:
+            pass  # Keep all videos that finished within 14s!
+
+        for target_name, fut_obj in (("shop", shop_fut), ("gt", gt_fut), ("news", news_fut)):
+            try:
+                val = fut_obj.result(timeout=6.0) or []
+                if target_name == "shop":
+                    shopping_items = val
+                elif target_name == "gt":
+                    google_trends_vn = val
+                else:
+                    news_items = val
+            except Exception:
+                pass
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+    # Sort verified videos by real viral score (views + engagement) descending!
+    verified_videos.sort(
+        key=lambda v: (v.get("views", 0) + v.get("likes", 0) * 5 + v.get("comments", 0) * 20),
+        reverse=True,
+    )
+
+    return {
+        "season_ctx": season_ctx,
+        "verified_videos": verified_videos,
+        "shopping_items": shopping_items,
+        "google_trends_vn": google_trends_vn,
+        "news_items": news_items,
+    }
 
 
-TRENDS_SYSTEM_PROMPT = """Bạn là Chuyên gia Nghiên cứu Xu hướng Thời trang & Quảng cáo TikTok/Facebook Ads tại Việt Nam.
+DEEP_TRENDS_SYSTEM_PROMPT = """Bạn là Giám đốc Phân tích Dữ liệu Thị trường Thời trang & Chuyên gia Chạy Meta Ads / TikTok Shop cấp cao tại Việt Nam.
 
-Nhiệm vụ: Dựa vào ngày giờ hiện tại, bối cảnh thời tiết/mùa vụ Việt Nam và danh sách tín hiệu thực tế vừa quét từ TikTok & Google Việt Nam, hãy tổng hợp **TOP 6 TREND THỜI TRANG ĐÁNG BÁN & CHẠY ADS NHẤT NGAY LÚC NÀY** cho đúng phân mục được yêu cầu.
-
-Quy tắc bắt buộc:
-1. 100% tiếng Việt thực chiến, sát thị trường bán lẻ TikTok Shop & Facebook Reels Việt Nam.
-2. `search_keyword` PHẢI là từ khóa ngắn gọn 2–5 từ tiếng Việt chuẩn để tìm thẳng ra hàng chục video bán hàng trên TikTok (VD: "quần nỉ lót lông", "áo dài cách tân", "set đồ thu đông cho bé", "áo khoác dạ nữ").
-3. Nếu phân mục là "all" (Tất cả), hãy dàn trải đều đủ các ngách: Thời trang nữ (`women`), Trẻ em (`kids`), Thời trang nam (`men`), và Theo mùa/Dịp lễ (`seasonal`). Nếu là 1 ngách riêng (`women`, `kids`, `men`, `seasonal`), TẤT CẢ 6 trend phải thuộc đúng ngách đó!
-4. Nếu trong danh sách tín hiệu có link `https://www.tiktok.com/@.../video/...` khớp với trend, hãy gắn vào `sample_url` (KHÔNG tự bịa link TikTok; nếu không có link khớp thì để chuỗi rỗng `""`).
-5. KHÔNG dùng dấu ngoặc kép thừa bên trong chuỗi giá trị JSON.
+NGUYÊN TẮC BẮT BUỘC — 100% DỮ LIỆU THẬT, TUYỆT ĐỐI KHÔNG BỊA ĐẶT:
+1. Bạn sẽ được cung cấp:
+   - Danh sách **VIDEO TIKTOK THẬT** vừa đo trực tiếp từ TikTok (mỗi video có mã `V1, V2, ...`, số lượt xem thật, tim thật, bình luận thật, ngày đăng thật, kênh thật, tiêu đề/caption thật).
+   - Danh sách **GIÁ SẢN PHẨM THẬT** trên Shopee/Lazada/Thị trường VN (mỗi sản phẩm có mã `P1, P2, ...`, giá VND thật).
+   - Tin thời trang VN mới nhất & bối cảnh mùa vụ thực tế.
+2. Hãy phân tích sâu và gom nhóm thành **TOP 6 TREND THỜI TRANG THỰC CHIẾN NHẤT** cho phân mục được yêu cầu.
+3. **BẮT BUỘC TRÍCH DẪN BẰNG CHỨNG THẬT:**
+   - Mỗi trend PHẢI liệt kê `evidence_video_refs` (VD: `["V1", "V4"]`) chọn đúng các video thật trong danh sách đã cung cấp có liên quan trực tiếp đến trend đó (ưu tiên chọn video nhiều view thật nhất; KHÔNG bịa mã không tồn tại).
+   - Mỗi trend nên liệt kê `evidence_price_refs` (VD: `["P2", "P7"]`) chọn các sản phẩm thật trong danh sách giá thị trường VN khớp nhất với trend đó để chứng minh giá bán thực tế.
+4. **PHÂN TÍCH CỰC SÂU CHO NGƯỜI BÁN HÀNG & CHẠY META ADS:**
+   - `why_trending`: giải thích cụ thể dựa trên tín hiệu thực tế (vì sao khách đang mua mạnh, yếu tố thời tiết/thời điểm/giá).
+   - `buyer_insight`: nỗi đau & động lực khiến khách bấm nhắn tin/chốt đơn ngay.
+   - `recommended_ads_price`: mức giá đề xuất chạy Meta Ads dễ ra tin nhắn rẻ nhất (dựa vào biên độ giá thật).
+   - `script_15s`: kịch bản quay video 15 giây thực chiến gồm đúng 3 phần (`hook_0_3s`, `demo_3_10s`, `cta_10_15s`).
+   - `meta_ads_targeting`: gợi ý target quảng cáo Meta cụ thể (độ tuổi, giới tính, khu vực, sở thích/hành vi).
+   - `competition_warning`: mức độ cạnh tranh & cảnh báo rủi ro chính sách Meta Ads / điểm cần tránh.
+5. `search_keyword` PHẢI ngắn gọn 2–5 từ tiếng Việt chuẩn để tìm ra nhiều video bán hàng thật trên TikTok.
+6. Nếu phân mục là `"all"`, dàn trải đủ các ngách (`women`, `kids`, `men`, `seasonal`). Nếu là ngách riêng, TẤT CẢ 6 trend phải thuộc đúng ngách đó.
+7. KHÔNG dùng dấu ngoặc kép thừa bên trong chuỗi giá trị JSON.
 
 CHỈ TRẢ VỀ 1 OBJECT JSON HỢP LỆ DUY NHẤT:
 {
-  "summary": "1-2 câu tóm tắt ngắn gọn bức tranh thị trường thời trang Việt Nam ngay lúc này",
+  "summary": "2 câu tóm tắt sắc bén bức tranh thị trường thời trang VN hiện tại dựa trên dữ liệu thật vừa quét",
   "trends": [
     {
       "rank": 1,
-      "name": "Tên sản phẩm / trend nổi bật (ngắn gọn, hấp dẫn)",
-      "search_keyword": "từ khóa 2-5 từ để quét TikTok",
+      "name": "Tên sản phẩm / dòng hàng đang lên trend",
+      "search_keyword": "từ khóa 2-5 từ quét TikTok",
       "category": "women | kids | men | seasonal",
-      "category_label": "Thời trang nữ | Thời trang trẻ em | Thời trang nam | Theo mùa / Dịp lễ",
       "heat": "BÙNG NỔ | ĐANG LÊN | NGÁCH TIỀM NĂNG",
-      "heat_score": 95,
-      "why_trending": "1 câu giải thích vì sao đang bán chạy / lên xu hướng hôm nay",
-      "target_audience": "Tệp khách mua chính (độ tuổi, giới tính, nhu cầu)",
-      "price_range": "Tầm giá dễ chốt đơn (VD: 149K - 259K)",
-      "hook_idea": "Ý tưởng quay 3 giây đầu (Hook) đang dễ lên xu hướng & ra đơn",
+      "why_trending": "Phân tích thực tế 1-2 câu vì sao đang hot dựa trên video & thị trường thật",
+      "buyer_insight": "Nỗi đau & lý do khách hàng sẵn sàng rút ví mua ngay",
+      "target_audience": "Tệp khách mua chính",
+      "price_range": "Biên độ giá thị trường VN (VD: 129K - 249K)",
+      "recommended_ads_price": "Giá chạy Ads ngọt nhất (VD: 169K freeship từ 2sp)",
+      "script_15s": {
+        "hook_0_3s": "0-3s: Quay cận cảnh gì / nói câu mở đầu gì để dừng ngón tay",
+        "demo_3_10s": "3-10s: Chứng minh chất liệu, form dáng, ưu điểm thực tế ra sao",
+        "cta_10_15s": "10-15s: Câu kêu gọi hành động kéo comment/inbox qua vòng test Meta"
+      },
+      "meta_ads_targeting": "Độ tuổi, giới tính, khu vực địa lý, sở thích/hành vi gợi ý chạy Ads",
+      "competition_warning": "Đánh giá độ cạnh tranh & lưu ý tránh vi phạm chính sách Meta Ads",
       "hashtags": "#hashtag1 #hashtag2 #hashtag3",
-      "sample_url": ""
+      "evidence_video_refs": ["V1", "V3"],
+      "evidence_price_refs": ["P1", "P4"]
     }
   ]
 }"""
 
 
-def _synthesize_trends_with_ai(
+def _synthesize_deep_verified_trends(
     category: str,
-    signals: List[Dict[str, str]],
-    season_ctx: str,
+    dataset: Dict[str, Any],
     cfg: Dict[str, Any],
 ) -> Dict[str, Any]:
     now_vn = _now_vn()
     cat_cfg = TREND_CATEGORIES.get(category, TREND_CATEGORIES["all"])
+    verified_videos: List[Dict[str, Any]] = dataset.get("verified_videos") or []
+    shopping_items: List[Dict[str, Any]] = dataset.get("shopping_items") or []
+    google_trends_vn: List[Dict[str, str]] = dataset.get("google_trends_vn") or []
+    news_items: List[Dict[str, str]] = dataset.get("news_items") or []
+    season_ctx: str = dataset.get("season_ctx") or ""
 
-    signal_lines = []
-    for i, s in enumerate(signals[:20], 1):
-        u_part = f" | URL: {s['url']}" if s.get("url") else ""
-        signal_lines.append(f"{i}. [{s['source']}] {s['title']} — {s['snippet']}{u_part}")
-    signals_blob = "\n".join(signal_lines) if signal_lines else "(Chưa có tín hiệu web — hãy phân tích theo đúng mùa vụ thời trang Việt Nam hiện tại)"
+    # Map V1..Vn and P1..Pm so backend attaches 100% VERIFIED numbers directly from Python!
+    vid_map: Dict[str, Dict[str, Any]] = {}
+    vid_lines: List[str] = []
+    for idx, v in enumerate(verified_videos[:16], 1):
+        ref = f"V{idx}"
+        vid_map[ref] = v
+        vid_lines.append(
+            f"{ref} | {v['views']:,} view · {v['likes']:,} tim · {v['comments']:,} cmt · ER {v['engagement_rate']}% "
+            f"· đăng {v['upload_date_vn'] or 'gần đây'} · {v['uploader']} | {v['title']}"
+        )
+
+    price_map: Dict[str, Dict[str, Any]] = {}
+    price_lines: List[str] = []
+    for idx, p in enumerate(shopping_items[:28], 1):
+        ref = f"P{idx}"
+        price_map[ref] = p
+        price_lines.append(f"{ref} | {p['price']} ({p['source']}) | {p['title']}")
+
+    news_lines = [f"- {n['title']}" for n in news_items[:6]]
+    gt_lines = [f"- {g['keyword']} ({g['traffic']})" for g in google_trends_vn[:8]]
 
     user_prompt = f"""Thời điểm hiện tại (giờ Việt Nam): {now_vn.strftime('%H:%M ngày %d/%m/%Y')}
 Bối cảnh mùa vụ Việt Nam: {season_ctx}
-Phân mục cần tổng hợp: {cat_cfg['label']} (key: "{category}") — {cat_cfg['desc']}
+Phân mục đang phân tích: {cat_cfg['label']} (key: "{category}") — {cat_cfg['desc']}
 
-Tín hiệu thị trường thực tế vừa quét từ TikTok & Google Việt Nam:
-{signals_blob}
+=== DỮ LIỆU VIDEO TIKTOK THẬT ĐÃ ĐO CHỈ SỐ ({len(vid_lines)} video) ===
+{chr(10).join(vid_lines) if vid_lines else '(Không có video TikTok khớp trực tiếp)'}
 
-Hãy tổng hợp đúng 6 trend thời trang nóng nhất, sát thực tế kinh doanh nhất ngay lúc này dưới dạng JSON!"""
+=== DỮ LIỆU GIÁ BÁN THẬT TRÊN SHOPEE / THỊ TRƯỜNG VN ({len(price_lines)} sản phẩm) ===
+{chr(10).join(price_lines) if price_lines else '(Không có dữ liệu giá Shopping)'}
+
+=== TIN THỜI TRANG VIỆT NAM MỚI NHẤT ===
+{chr(10).join(news_lines) if news_lines else '(Không có)'}
+
+=== TỪ KHÓA ĐANG NÓNG TRÊN GOOGLE TRENDS VN HÔM NAY ===
+{chr(10).join(gt_lines) if gt_lines else '(Không có)'}
+
+Hãy phân tích thật sâu thành đúng 6 Trend Thời Trang đáng bán & chạy Meta Ads nhất, BẮT BUỘC gắn đúng mã `evidence_video_refs` (V1..V{len(vid_lines)}) và `evidence_price_refs` (P1..P{len(price_lines)}) có thật ở trên!"""
 
     cur_prov = cfg.get("provider", "gemini")
     api_keys = cfg.get("api_keys") or {}
@@ -326,7 +622,7 @@ Hãy tổng hợp đúng 6 trend thời trang nóng nhất, sát thực tế kin
                 client = genai.Client(api_key=key)
                 interaction = client.interactions.create(
                     model=chosen_model,
-                    system_instruction=TRENDS_SYSTEM_PROMPT,
+                    system_instruction=DEEP_TRENDS_SYSTEM_PROMPT,
                     input=user_prompt,
                     generation_config={"thinking_level": "minimal"},
                     store=False,
@@ -337,10 +633,10 @@ Hãy tổng hợp đúng 6 trend thời trang nóng nhất, sát thực tế kin
                 headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
                 payload: Dict[str, Any] = {
                     "model": chosen_model,
-                    "temperature": 0.4,
-                    "max_tokens": 1300 if prov == "groq" else 2000,
+                    "temperature": 0.35,
+                    "max_tokens": 1800 if prov == "groq" else 2800,
                     "messages": [
-                        {"role": "system", "content": TRENDS_SYSTEM_PROMPT},
+                        {"role": "system", "content": DEEP_TRENDS_SYSTEM_PROMPT},
                         {"role": "user", "content": user_prompt},
                     ],
                 }
@@ -348,7 +644,7 @@ Hãy tổng hợp đúng 6 trend thời trang nóng nhất, sát thực tế kin
                     payload["reasoning_effort"] = "none"
                 if prov in {"groq", "openrouter"}:
                     payload["response_format"] = {"type": "json_object"}
-                with httpx.Client(timeout=45.0) as client:
+                with httpx.Client(timeout=55.0) as client:
                     resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
                     if resp.status_code != 200:
                         raise RuntimeError(f"API lỗi ({resp.status_code}): {resp.text[:220]}")
@@ -359,31 +655,85 @@ Hãy tổng hợp đúng 6 trend thời trang nóng nhất, sát thực tế kin
             if not isinstance(raw_trends, list) or not raw_trends:
                 raise RuntimeError("AI không trả về danh sách trend hợp lệ.")
 
-            # Validate sample URLs so only real TikTok URLs from collected signals are kept
-            valid_signal_urls = {s["url"] for s in signals if s.get("url")}
-            clean_trends: List[Dict[str, Any]] = []
             cat_label_map = {
                 "women": "Thời trang nữ",
                 "kids": "Thời trang trẻ em",
                 "men": "Thời trang nam",
                 "seasonal": "Theo mùa / Dịp lễ",
             }
+            clean_trends: List[Dict[str, Any]] = []
+
             for idx, t in enumerate(raw_trends[:8], 1):
                 if not isinstance(t, dict):
                     continue
                 t_cat = str(t.get("category") or (category if category != "all" else "women")).lower().strip()
                 if t_cat not in cat_label_map:
                     t_cat = category if category in cat_label_map else "women"
-                s_url = str(t.get("sample_url") or "").strip()
-                if s_url not in valid_signal_urls:
-                    s_url = ""
-                heat = str(t.get("heat") or "ĐANG LÊN").upper().strip()
-                if heat not in {"BÙNG NỔ", "ĐANG LÊN", "NGÁCH TIỀM NĂNG"}:
-                    heat = "ĐANG LÊN"
-                try:
-                    h_score = max(60, min(99, int(round(float(t.get("heat_score", 85))))))
-                except Exception:
-                    h_score = 85
+
+                # Attach 100% VERIFIED TikTok proof videos from Python vid_map (ZERO AI fabrication!)
+                v_refs = t.get("evidence_video_refs") or []
+                if isinstance(v_refs, str):
+                    v_refs = [x.strip() for x in v_refs.split(",") if x.strip()]
+                proof_videos: List[Dict[str, Any]] = []
+                seen_pv = set()
+                for ref in v_refs:
+                    rk = str(ref).strip().upper()
+                    if rk in vid_map and rk not in seen_pv:
+                        seen_pv.add(rk)
+                        proof_videos.append(vid_map[rk])
+
+                # Compute REAL aggregate proof metrics directly in Python!
+                real_views = sum(v.get("views", 0) for v in proof_videos)
+                real_likes = sum(v.get("likes", 0) for v in proof_videos)
+                real_comments = sum(v.get("comments", 0) for v in proof_videos)
+                real_reposts = sum(v.get("reposts", 0) for v in proof_videos)
+                real_er = round(((real_likes + real_comments * 4 + real_reposts * 5) / max(real_views, 1)) * 100, 2) if real_views > 0 else 0.0
+
+                # Attach 100% VERIFIED VN Shopping prices from Python price_map!
+                p_refs = t.get("evidence_price_refs") or []
+                if isinstance(p_refs, str):
+                    p_refs = [x.strip() for x in p_refs.split(",") if x.strip()]
+                market_prices: List[Dict[str, Any]] = []
+                seen_mp = set()
+                for ref in p_refs:
+                    rk = str(ref).strip().upper()
+                    if rk in price_map and rk not in seen_mp:
+                        seen_mp.add(rk)
+                        market_prices.append(price_map[rk])
+
+                # Compute REAL verified price range in VND whenever real market listings matched!
+                verified_price_range = str(t.get("price_range") or "").strip()
+                if market_prices:
+                    p_vals = sorted(p["price_vnd"] for p in market_prices if p.get("price_vnd"))
+                    if len(p_vals) >= 2:
+                        verified_price_range = f"{_fmt_vnd_short(p_vals[0])} – {_fmt_vnd_short(p_vals[-1])} (từ {len(p_vals)} shop thật)"
+                    elif len(p_vals) == 1:
+                        verified_price_range = f"~{_fmt_vnd_short(p_vals[0])} ({market_prices[0]['source']})"
+
+                # Compute objective data-driven heat_score from real TikTok views & ER + proof count!
+                if real_views >= 200_000:
+                    data_heat = 96 + min(3, int(real_er >= 3.0) + len(proof_videos))
+                elif real_views >= 50_000:
+                    data_heat = 90 + min(5, int(real_views // 35_000) + int(real_er >= 2.5))
+                elif real_views >= 10_000:
+                    data_heat = 83 + min(6, int(real_views // 8_000) + int(real_er >= 3.0))
+                elif real_views > 0:
+                    data_heat = 74 + min(8, int(real_views // 1_500) + int(real_er >= 3.5))
+                else:
+                    data_heat = 72
+                data_heat = max(68, min(99, data_heat))
+
+                heat = str(t.get("heat") or "").upper().strip()
+                if real_views >= 80_000:
+                    heat = "BÙNG NỔ"
+                elif heat not in {"BÙNG NỔ", "ĐANG LÊN", "NGÁCH TIỀM NĂNG"}:
+                    heat = "ĐANG LÊN" if real_views >= 5_000 else "NGÁCH TIỀM NĂNG"
+
+                script_obj = t.get("script_15s") if isinstance(t.get("script_15s"), dict) else {}
+                hook_0_3 = str(script_obj.get("hook_0_3s") or t.get("hook_idea") or "").strip()
+                demo_3_10 = str(script_obj.get("demo_3_10s") or "").strip()
+                cta_10_15 = str(script_obj.get("cta_10_15s") or "").strip()
+
                 clean_trends.append({
                     "rank": idx,
                     "name": str(t.get("name") or "").strip(),
@@ -391,15 +741,47 @@ Hãy tổng hợp đúng 6 trend thời trang nóng nhất, sát thực tế kin
                     "category": t_cat,
                     "category_label": cat_label_map[t_cat],
                     "heat": heat,
-                    "heat_score": h_score,
+                    "heat_score": data_heat,
+                    "verified_metrics": {
+                        "video_count": len(proof_videos),
+                        "total_views": real_views,
+                        "total_likes": real_likes,
+                        "total_comments": real_comments,
+                        "engagement_rate": real_er,
+                        "price_samples": len(market_prices),
+                    },
+                    "proof_videos": proof_videos[:3],
+                    "market_prices": market_prices[:3],
+                    "sample_url": proof_videos[0]["url"] if proof_videos else "",
                     "why_trending": str(t.get("why_trending") or "").strip(),
+                    "buyer_insight": str(t.get("buyer_insight") or "").strip(),
                     "target_audience": str(t.get("target_audience") or "").strip(),
-                    "price_range": str(t.get("price_range") or "").strip(),
-                    "hook_idea": str(t.get("hook_idea") or "").strip(),
+                    "price_range": verified_price_range,
+                    "recommended_ads_price": str(t.get("recommended_ads_price") or "").strip(),
+                    "hook_idea": hook_0_3,
+                    "script_15s": {
+                        "hook_0_3s": hook_0_3,
+                        "demo_3_10s": demo_3_10,
+                        "cta_10_15s": cta_10_15,
+                    },
+                    "meta_ads_targeting": str(t.get("meta_ads_targeting") or "").strip(),
+                    "competition_warning": str(t.get("competition_warning") or "").strip(),
                     "hashtags": str(t.get("hashtags") or "").strip(),
-                    "sample_url": s_url,
                 })
 
+            # Sort trends so verified high-view trends always rise to top!
+            clean_trends.sort(
+                key=lambda x: (
+                    1 if x["verified_metrics"]["video_count"] > 0 else 0,
+                    x["verified_metrics"]["total_views"],
+                    x["heat_score"],
+                ),
+                reverse=True,
+            )
+            for new_rank, item in enumerate(clean_trends, 1):
+                item["rank"] = new_rank
+
+            total_audited_views = sum(v.get("views", 0) for v in verified_videos)
             next_vn = now_vn + timedelta(seconds=REFRESH_INTERVAL_SECONDS)
             return {
                 "category": category,
@@ -412,7 +794,19 @@ Hãy tổng hợp đúng 6 trend thời trang nóng nhất, sát thực tế kin
                 "season_note": season_ctx,
                 "summary": str(parsed.get("summary") or "").strip(),
                 "trends": clean_trends,
-                "sources_count": len(signals),
+                "audit_stats": {
+                    "verified_videos_count": len(verified_videos),
+                    "total_audited_views": total_audited_views,
+                    "shopping_items_count": len(shopping_items),
+                    "news_items_count": len(news_items),
+                    "google_trends_count": len(google_trends_vn),
+                },
+                "raw_audit": {
+                    "top_videos": verified_videos[:12],
+                    "top_prices": shopping_items[:12],
+                    "news": news_items[:6],
+                },
+                "sources_count": len(verified_videos) + len(shopping_items) + len(news_items),
                 "model_used": f"{prov.upper()} · {chosen_model}",
             }
         except Exception as exc:
@@ -457,10 +851,12 @@ def _save_cache_entry(data_dir: Path, category: str, entry: Dict[str, Any]) -> N
 def _is_fresh(entry: Optional[Dict[str, Any]]) -> bool:
     if not entry or not entry.get("trends"):
         return False
+    # Require new verified audit schema so old v129 shallow cache automatically upgrades!
+    if "audit_stats" not in entry:
+        return False
     updated_ts = float(entry.get("updated_ts") or 0)
     if updated_ts <= 0:
         return False
-    # Fresh if within 3-hour window AND same VN calendar day
     age = time.time() - updated_ts
     if age >= REFRESH_INTERVAL_SECONDS:
         return False
@@ -479,7 +875,7 @@ def get_fashion_trends(
     category: str = "all",
     force: bool = False,
 ) -> Dict[str, Any]:
-    """Return cached (3h TTL) or freshly generated real-time fashion trends for `category`."""
+    """Return cached (3h TTL) or freshly verified deep real-time fashion trends for `category`."""
     cat = category if category in TREND_CATEGORIES else "all"
     cache = _load_cache(data_dir)
     existing = cache.get(cat)
@@ -494,10 +890,8 @@ def get_fashion_trends(
         ]
         return out
 
-    # Serialize refresh per category so concurrent users never trigger duplicate API calls
     lock = _IN_FLIGHT_LOCKS.setdefault(cat, threading.Lock())
     with lock:
-        # Re-check cache in case another request just finished refreshing it
         if not force:
             recheck = _load_cache(data_dir).get(cat)
             if _is_fresh(recheck):
@@ -511,15 +905,14 @@ def get_fashion_trends(
                 return out
 
         try:
-            signals, season_ctx = _collect_live_fashion_signals(
+            dataset = _collect_verified_fashion_dataset(
                 category=cat,
                 serper_key=cfg.get("serper_api_key", ""),
                 tavily_key=cfg.get("tavily_api_key", ""),
             )
-            fresh = _synthesize_trends_with_ai(
+            fresh = _synthesize_deep_verified_trends(
                 category=cat,
-                signals=signals,
-                season_ctx=season_ctx,
+                dataset=dataset,
                 cfg=cfg,
             )
             _save_cache_entry(data_dir, cat, fresh)
@@ -532,7 +925,6 @@ def get_fashion_trends(
             ]
             return out
         except Exception as exc:
-            # Graceful fallback to last known cached report if transient error occurs
             if existing and existing.get("trends"):
                 out = dict(existing)
                 out["from_cache"] = True
@@ -547,14 +939,13 @@ def get_fashion_trends(
 
 
 def start_trends_background_refresher(data_dir: Path, load_config_fn: Callable[[], Dict[str, Any]]) -> None:
-    """Lightweight daemon thread that automatically keeps 'all' fashion trends fresh every 3 hours (real-time)."""
+    """Daemon thread that automatically keeps fashion trends verified & fresh every 3 hours (real-time)."""
     global _REFRESHER_STARTED
     if _REFRESHER_STARTED:
         return
     _REFRESHER_STARTED = True
 
     def _loop():
-        # Brief delay at server boot so Render health check responds instantly first
         time.sleep(8.0)
         while True:
             try:
@@ -562,8 +953,8 @@ def start_trends_background_refresher(data_dir: Path, load_config_fn: Callable[[
                 has_key = bool(cfg.get("api_key") or (cfg.get("api_keys") or {}))
                 if has_key:
                     cache = _load_cache(data_dir)
-                    # Refresh 'all' every 3 hours; also refresh any sub-category that users previously viewed!
-                    cats_to_check = ["all"] + [k for k in cache.keys() if k in TREND_CATEGORIES and k != "all"]
+                    # Pre-warm & maintain ALL 5 fashion categories every 3 hours so every tab loads instantaneously!
+                    cats_to_check = ["all", "women", "kids", "men", "seasonal"]
                     for cat in cats_to_check:
                         if not _is_fresh(cache.get(cat)):
                             try:
@@ -573,7 +964,6 @@ def start_trends_background_refresher(data_dir: Path, load_config_fn: Callable[[
                             time.sleep(3.0)
             except Exception:
                 pass
-            # Check every 15 minutes whether any 3-hour window has elapsed
             time.sleep(900.0)
 
     t = threading.Thread(target=_loop, daemon=True, name="fashion-trends-3h-refresher")
