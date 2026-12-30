@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sếp Hải — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
-  <link rel="stylesheet" href="/static/style.css?v=129" />
+  <link rel="stylesheet" href="/static/style.css?v=130" />
 </head>
 <body>
   <div class="bg-glow bg-glow-1"></div>
@@ -256,11 +256,18 @@
             <span id="trendSourcesBadge" class="badge badge-info"></span>
           </div>
           <div id="trendSummaryText"></div>
+          <div id="trendAuditChips" class="trend-audit-chips"></div>
         </div>
 
         <div id="trendCardsGrid" class="trend-grid">
-          <div class="empty-state">⏳ Đang quét &amp; tổng hợp Trend Thời Trang mới nhất...</div>
+          <div class="empty-state">⏳ Đang đo chỉ số video TikTok thật &amp; giá thị trường Việt Nam...</div>
         </div>
+
+        <!-- TRANSPARENT VERIFIED DATA AUDIT DRAWER -->
+        <details id="trendRawAuditDrawer" class="admin-accordion mt-12 hidden">
+          <summary id="trendRawAuditSummary">🔬 Mở kiểm chứng 100% dữ liệu nguồn thật vừa quét (Video TikTok + Giá Shopee/VN)</summary>
+          <div id="trendRawAuditBody" class="mt-12"></div>
+        </details>
       </div>
 
       <!-- TAB 2: DIRECT LINKS -->
@@ -766,7 +773,7 @@
   </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=129"></script>
-  <script src="/static/image_studio.js?v=129"></script>
+  <script src="/static/app.js?v=130"></script>
+  <script src="/static/image_studio.js?v=130"></script>
 </body>
 </html>

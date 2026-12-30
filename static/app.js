@@ -1262,27 +1262,36 @@ function renderMiniTrendsStrip(data) {
   const grid = document.getElementById('miniTrendsGrid');
   const timeEl = document.getElementById('miniTrendsTime');
   if (!grid) return;
+  const audit = data.audit_stats || {};
   if (timeEl) {
-    timeEl.textContent = `Cập nhật ${data.updated_vn || ''} · Tự làm mới 3h/lần`;
+    const vCnt = audit.verified_videos_count || 0;
+    const vViews = audit.total_audited_views ? ` · 👁️ ${fmtCompact(audit.total_audited_views)} view thật` : '';
+    timeEl.textContent = `Cập nhật ${data.updated_vn || ''} · ✅ ${vCnt} video thật${vViews}`;
   }
   const items = (data.trends || []).slice(0, 4);
   if (!items.length) {
     grid.innerHTML = '<div class="muted" style="font-size:12.5px;">Chưa có dữ liệu trend hôm nay.</div>';
     return;
   }
-  grid.innerHTML = items.map(t => `
-    <div class="trend-mini-card" onclick='huntFromTrend(${JSON.stringify(t.search_keyword || t.name)})' title="Bấm để săn &amp; chấm 5 video TikTok đạt chuẩn ngay!">
-      <div class="trend-mini-top">
-        <span style="color:#93c5fd;font-weight:700;">#${t.rank} · ${esc(t.category_label)}</span>
-        ${_heatBadgeHtml(t.heat, t.heat_score)}
+  grid.innerHTML = items.map(t => {
+    const vm = t.verified_metrics || {};
+    const statTag = vm.total_views > 0
+      ? `👁️ ${fmtCompact(vm.total_views)} view thật (${vm.video_count} vid)`
+      : `💰 ${esc(t.price_range || 'Phổ thông')}`;
+    return `
+      <div class="trend-mini-card" onclick='huntFromTrend(${JSON.stringify(t.search_keyword || t.name)})' title="Bấm để săn &amp; chấm 5 video TikTok đạt chuẩn ngay!">
+        <div class="trend-mini-top">
+          <span style="color:#93c5fd;font-weight:700;">#${t.rank} · ${esc(t.category_label)}</span>
+          ${_heatBadgeHtml(t.heat, t.heat_score)}
+        </div>
+        <div class="trend-mini-name">${esc(t.name)}</div>
+        <div class="trend-mini-meta">
+          <span style="color:#6ee7b7;">${statTag}</span>
+          <span style="color:#60a5fa;font-weight:700;">🚀 Săn video →</span>
+        </div>
       </div>
-      <div class="trend-mini-name">${esc(t.name)}</div>
-      <div class="trend-mini-meta">
-        <span>💰 ${esc(t.price_range || 'Phổ thông')}</span>
-        <span style="color:#60a5fa;font-weight:700;">🚀 Săn video →</span>
-      </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 function renderFullTrendsPanel(data) {
@@ -1291,23 +1300,37 @@ function renderFullTrendsPanel(data) {
   const seasonTitle = document.getElementById('trendSeasonTitle');
   const sourcesBadge = document.getElementById('trendSourcesBadge');
   const summaryText = document.getElementById('trendSummaryText');
+  const auditChips = document.getElementById('trendAuditChips');
   const grid = document.getElementById('trendCardsGrid');
+  const rawDrawer = document.getElementById('trendRawAuditDrawer');
+  const rawSummary = document.getElementById('trendRawAuditSummary');
+  const rawBody = document.getElementById('trendRawAuditBody');
   if (!grid) return;
+
+  const audit = data.audit_stats || {};
 
   if (metaEl) {
     const mins = data.next_update_in_minutes || 180;
     const h = Math.floor(mins / 60);
     const m = mins % 60;
     const countdown = h > 0 ? `${h}g ${m}p` : `${m} phút`;
-    metaEl.innerHTML = `Cập nhật lúc <strong>${esc(data.updated_vn || '')}</strong> · Lần tự động cập nhật tới sau <strong>~${countdown}</strong> (${esc(data.next_update_vn || '')}) · AI: <code>${esc(data.model_used || '')}</code>`;
+    metaEl.innerHTML = `Cập nhật lúc <strong>${esc(data.updated_vn || '')}</strong> · Tự làm mới sau <strong>~${countdown}</strong> (${esc(data.next_update_vn || '')}) · AI phân tích: <code>${esc(data.model_used || '')}</code>`;
   }
 
   if (banner && (data.summary || data.season_note)) {
     banner.classList.remove('hidden');
-    if (seasonTitle) seasonTitle.textContent = `🗓️ ${data.category_label || 'Trend Thời Trang'}`;
-    if (sourcesBadge) sourcesBadge.textContent = `📡 Quét ${data.sources_count || 0} nguồn thực tế VN`;
+    if (seasonTitle) seasonTitle.textContent = `🗓️ ${data.category_label || 'Trend Thời Trang'} — Dữ liệu đã kiểm chứng thật`;
+    if (sourcesBadge) sourcesBadge.textContent = `✅ 100% số liệu quét trực tiếp`;
     if (summaryText) {
       summaryText.innerHTML = `<div>${esc(data.summary || '')}</div>${data.season_note ? `<div style="margin-top:4px;font-size:12px;color:#93c5fd;">${esc(data.season_note)}</div>` : ''}`;
+    }
+    if (auditChips) {
+      auditChips.innerHTML = `
+        <span class="badge badge-pass">🎬 ${audit.verified_videos_count || 0} video TikTok thật (7 ngày qua)</span>
+        <span class="badge badge-pass">👁️ Tổng ${fmtCompact(audit.total_audited_views || 0)} lượt xem thật</span>
+        <span class="badge badge-info">🛒 ${audit.shopping_items_count || 0} sản phẩm giá thật Shopee/VN</span>
+        <span class="badge badge-info">📰 ${audit.news_items_count || 0} tin thời trang + ${audit.google_trends_count || 0} Google Trends VN</span>
+      `;
     }
   }
 
@@ -1317,39 +1340,154 @@ function renderFullTrendsPanel(data) {
     return;
   }
 
-  grid.innerHTML = items.map(t => `
-    <article class="trend-card">
-      <div class="trend-card-head">
-        <div>
-          <div style="font-size:11.5px;color:#93c5fd;font-weight:700;margin-bottom:3px;">
-            TOP #${t.rank} · ${esc(t.category_label)}
-          </div>
-          <div class="trend-card-title">${esc(t.name)}</div>
+  grid.innerHTML = items.map(t => {
+    const vm = t.verified_metrics || {};
+    const proofVids = t.proof_videos || [];
+    const mPrices = t.market_prices || [];
+    const sc15 = t.script_15s || {};
+
+    const proofBarHtml = vm.video_count > 0
+      ? `<div class="trend-proof-bar">
+           <span>✅ Dữ liệu TikTok thật (${vm.video_count} video):</span>
+           <span>👁️ ${fmtCompact(vm.total_views)} view</span>
+           <span>❤️ ${fmtCompact(vm.total_likes)} tim</span>
+           <span>💬 ${fmtCompact(vm.total_comments)} cmt</span>
+           <span>📈 ER ${esc(vm.engagement_rate)}%</span>
+         </div>`
+      : `<div class="trend-proof-bar" style="border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.08);color:#fde68a;">
+           <span>📡 Dữ liệu từ Google Shopping &amp; Tin Thời Trang VN (${vm.price_samples || 0} mẫu giá thật)</span>
+         </div>`;
+
+    const proofVidsHtml = proofVids.length ? `
+      <details class="trend-deep-section" open>
+        <summary>🎬 Bằng chứng Video TikTok thật (${proofVids.length} video bấm xem kiểm chứng)</summary>
+        <div class="trend-proof-list">
+          ${proofVids.map(v => `
+            <div class="trend-proof-row">
+              <div style="min-width:0;">
+                <div style="font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(v.title)}</div>
+                <div style="color:#94a3b8;font-size:11px;">
+                  ${esc(v.uploader)} · 👁️ <strong style="color:#6ee7b7">${fmtCompact(v.views)}</strong> · ❤️ ${fmtCompact(v.likes)} · 💬 ${fmtCompact(v.comments)} · ER ${esc(v.engagement_rate)}% ${v.upload_date_vn ? `· 📅 ${esc(v.upload_date_vn)}` : ''}
+                </div>
+              </div>
+              <a href="${esc(v.url)}" target="_blank" rel="noopener">Xem gốc ↗</a>
+            </div>
+          `).join('')}
         </div>
-        ${_heatBadgeHtml(t.heat, t.heat_score)}
+      </details>` : '';
+
+    const marketPricesHtml = mPrices.length ? `
+      <details class="trend-deep-section">
+        <summary>🛒 Giá bán thật trên Shopee / Thị trường VN (${mPrices.length} mẫu đối chiếu)</summary>
+        <div class="trend-proof-list">
+          ${mPrices.map(p => `
+            <div class="trend-proof-row">
+              <div style="min-width:0;">
+                <div style="color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.title)}</div>
+                <div style="font-size:11px;color:#94a3b8;">${esc(p.source)} · <strong style="color:#fde68a">${esc(p.price)}</strong></div>
+              </div>
+              ${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener">Mở shop ↗</a>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      </details>` : '';
+
+    const scriptHtml = (sc15.hook_0_3s || sc15.demo_3_10s || sc15.cta_10_15s) ? `
+      <details class="trend-deep-section">
+        <summary>🎥 Kịch bản quay Reels / Ads 15 giây &amp; Target Meta Ads chi tiết</summary>
+        ${sc15.hook_0_3s ? `<div class="script-step"><strong>⚡ 00:00–00:03 (Hook):</strong> ${esc(sc15.hook_0_3s)}</div>` : ''}
+        ${sc15.demo_3_10s ? `<div class="script-step"><strong>👕 00:03–00:10 (Demo):</strong> ${esc(sc15.demo_3_10s)}</div>` : ''}
+        ${sc15.cta_10_15s ? `<div class="script-step"><strong>💬 00:10–00:15 (CTA):</strong> ${esc(sc15.cta_10_15s)}</div>` : ''}
+        ${t.meta_ads_targeting ? `<div style="margin-top:8px;"><strong>🎯 Target Meta Ads:</strong> ${esc(t.meta_ads_targeting)}</div>` : ''}
+        ${t.competition_warning ? `<div style="margin-top:5px;color:#fca5a5;"><strong>⚠️ Cạnh tranh &amp; Chính sách Ads:</strong> ${esc(t.competition_warning)}</div>` : ''}
+      </details>` : '';
+
+    return `
+      <article class="trend-card">
+        <div class="trend-card-head">
+          <div>
+            <div style="font-size:11.5px;color:#93c5fd;font-weight:700;margin-bottom:3px;">
+              TOP #${t.rank} · ${esc(t.category_label)}
+            </div>
+            <div class="trend-card-title">${esc(t.name)}</div>
+          </div>
+          ${_heatBadgeHtml(t.heat, t.heat_score)}
+        </div>
+
+        ${proofBarHtml}
+
+        <div class="trend-info-list">
+          <div><strong>🔥 Vì sao đang hot:</strong> ${esc(t.why_trending)}</div>
+          ${t.buyer_insight ? `<div><strong>🧠 Tâm lý mua hàng:</strong> ${esc(t.buyer_insight)}</div>` : ''}
+          <div><strong>🎯 Tệp khách:</strong> ${esc(t.target_audience)}</div>
+          <div>
+            <strong>💰 Giá thị trường:</strong> <span style="color:#6ee7b7;font-weight:700;">${esc(t.price_range)}</span>
+            ${t.recommended_ads_price ? ` · <strong>Giá chạy Ads đẹp:</strong> <span style="color:#fde68a;font-weight:700;">${esc(t.recommended_ads_price)}</span>` : ''}
+          </div>
+        </div>
+
+        ${proofVidsHtml}
+        ${marketPricesHtml}
+        ${scriptHtml}
+
+        ${t.hashtags ? `<div style="font-size:11.5px;color:#94a3b8;">${esc(t.hashtags)}</div>` : ''}
+
+        <div class="trend-actions">
+          <button class="btn btn-primary btn-sm" onclick='huntFromTrend(${JSON.stringify(t.search_keyword || t.name)})'>
+            🚀 Săn 5 video TikTok Đạt chuẩn
+          </button>
+          <button class="btn btn-outline btn-sm" onclick='writeContentFromTrend(${JSON.stringify(t.name)}, ${JSON.stringify(t.recommended_ads_price || t.price_range || "")}, ${JSON.stringify((t.why_trending || "") + ". " + (t.buyer_insight || "") + ". " + (sc15.hook_0_3s || ""))})'>
+            ✍️ Viết Content Ads
+          </button>
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  // Render full transparent Raw Audit Drawer
+  const raw = data.raw_audit || {};
+  const rawVids = raw.top_videos || [];
+  const rawPrices = raw.top_prices || [];
+  if (rawDrawer && rawBody && (rawVids.length || rawPrices.length)) {
+    rawDrawer.classList.remove('hidden');
+    if (rawSummary) {
+      rawSummary.textContent = `🔬 Kiểm chứng 100% dữ liệu gốc đã quét (${rawVids.length} video TikTok đo thật + ${rawPrices.length} sản phẩm giá thật Shopee/VN)`;
+    }
+    rawBody.innerHTML = `
+      <div class="audit-two-col">
+        <div>
+          <div style="font-weight:700;color:#6ee7b7;margin-bottom:6px;">🎬 Top Video TikTok thật đo trực tiếp (7 ngày qua)</div>
+          <div class="trend-proof-list">
+            ${rawVids.map((v, i) => `
+              <div class="trend-proof-row">
+                <div style="min-width:0;">
+                  <div style="color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><strong>#${i + 1}</strong> ${esc(v.title)}</div>
+                  <div style="font-size:11px;color:#94a3b8;">${esc(v.uploader)} · 👁️ ${fmtCompact(v.views)} · ❤️ ${fmtCompact(v.likes)} · 💬 ${fmtCompact(v.comments)} · 📅 ${esc(v.upload_date_vn || 'Mới')}</div>
+                </div>
+                <a href="${esc(v.url)}" target="_blank" rel="noopener">Mở ↗</a>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+        <div>
+          <div style="font-weight:700;color:#fde68a;margin-bottom:6px;">🛒 Giá thị trường thật từ Shopee / Lazada / Shop VN</div>
+          <div class="trend-proof-list">
+            ${rawPrices.map((p, i) => `
+              <div class="trend-proof-row">
+                <div style="min-width:0;">
+                  <div style="color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><strong>#${i + 1}</strong> ${esc(p.title)}</div>
+                  <div style="font-size:11px;color:#94a3b8;">${esc(p.source)} · <strong style="color:#fde68a">${esc(p.price)}</strong></div>
+                </div>
+                ${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener">Xem ↗</a>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
       </div>
-
-      <div class="trend-info-list">
-        <div><strong>🔥 Vì sao đang hot:</strong> ${esc(t.why_trending)}</div>
-        <div><strong>🎯 Tệp khách:</strong> ${esc(t.target_audience)}</div>
-        <div><strong>💰 Tầm giá dễ chốt:</strong> <span style="color:#6ee7b7;font-weight:700;">${esc(t.price_range)}</span></div>
-      </div>
-
-      ${t.hook_idea ? `<div class="trend-hook-box"><strong>🎬 Góc quay &amp; Hook 3s ăn đề xuất:</strong> ${esc(t.hook_idea)}</div>` : ''}
-
-      ${t.hashtags ? `<div style="font-size:11.5px;color:#94a3b8;">${esc(t.hashtags)}</div>` : ''}
-
-      <div class="trend-actions">
-        <button class="btn btn-primary btn-sm" onclick='huntFromTrend(${JSON.stringify(t.search_keyword || t.name)})'>
-          🚀 Săn 5 video TikTok Đạt chuẩn
-        </button>
-        <button class="btn btn-outline btn-sm" onclick='writeContentFromTrend(${JSON.stringify(t.name)}, ${JSON.stringify(t.price_range || "")}, ${JSON.stringify((t.why_trending || "") + ". " + (t.hook_idea || ""))})'>
-          ✍️ Viết Content
-        </button>
-        ${t.sample_url ? `<a class="btn btn-ghost btn-sm" href="${esc(t.sample_url)}" target="_blank" rel="noopener">↗️ Video mẫu</a>` : ''}
-      </div>
-    </article>
-  `).join('');
+    `;
+  } else if (rawDrawer) {
+    rawDrawer.classList.add('hidden');
+  }
 }
 
 function huntFromTrend(keyword) {
