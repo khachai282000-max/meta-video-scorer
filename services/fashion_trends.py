@@ -30,8 +30,8 @@ TREND_CATEGORIES: Dict[str, Dict[str, Any]] = {
             ("search", "inurl:tiktok.com inurl:video quần áo bán chạy", "qdr:w"),
         ],
         "shopping_queries": [
-            "quần áo thời trang nữ hot trend bán chạy",
-            "áo khoác quần nỉ thời trang mùa đông tết",
+            "quần áo váy áo khoác nữ bán chạy",
+            "quần nỉ áo phao áo dài tết thời trang",
         ],
         "rss_queries": [
             "xu hướng thời trang Việt Nam",
@@ -185,8 +185,91 @@ def _fmt_vnd_short(amount: int) -> str:
     return f"{int(round(amount / 1000))}K"
 
 
+_TIKWM_TREND_LOCK = threading.Lock()
+_TIKWM_TREND_LAST = 0.0
+
+
+def _probe_tiktok_via_tikwm(item: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Zero-CPU, cloud-safe real TikTok metrics via TikWM JSON API (exact views, likes, comments, shares, upload date)."""
+    global _TIKWM_TREND_LAST
+    url = item.get("url") or ""
+    if not url or "/photo/" in url.lower():
+        return None
+    data: Dict[str, Any] = {}
+    for attempt in range(2):
+        with _TIKWM_TREND_LOCK:
+            wait = 1.1 - (time.monotonic() - _TIKWM_TREND_LAST)
+            if wait > 0:
+                time.sleep(wait)
+            _TIKWM_TREND_LAST = time.monotonic()
+            try:
+                with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+                    resp = client.get(
+                        "https://www.tikwm.com/api/",
+                        params={"url": url},
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
+                        data = payload["data"]
+                        break
+            except Exception:
+                pass
+        time.sleep(1.2)
+    if not data:
+        return None
+
+    views = int(data.get("play_count") or 0)
+    likes = int(data.get("digg_count") or 0)
+    comments = int(data.get("comment_count") or 0)
+    reposts = int(data.get("share_count") or 0)
+    duration = int(round(float(data.get("duration") or 0)))
+    ts = data.get("create_time")
+    upload_date_vn = ""
+    age_days = 0
+    if ts:
+        try:
+            dt = datetime.fromtimestamp(float(ts), tz=VN_TZ)
+            upload_date_vn = dt.strftime("%d/%m/%Y")
+            age_days = max(1, (_now_vn() - dt).days)
+        except Exception:
+            pass
+
+    er = round(((likes + comments * 4 + reposts * 5) / max(views, 1)) * 100, 2) if views > 0 else 0.0
+    views_per_day = int(round(views / max(age_days, 1))) if (views > 0 and age_days > 0) else views
+    author = data.get("author") or {}
+    uploader = (author.get("unique_id") or author.get("nickname") or "").strip()
+    if uploader and not uploader.startswith("@"):
+        uploader = f"@{uploader}"
+    title = (data.get("title") or item.get("title") or "").strip()
+    if not title:
+        return None
+    vid_m = re.search(r"/video/(\d+)", url)
+    vid_id = str(data.get("id") or (vid_m.group(1) if vid_m else ""))
+    return {
+        "id": vid_id,
+        "url": url,
+        "title": title[:160],
+        "description": title[:220],
+        "uploader": uploader,
+        "views": views,
+        "likes": likes,
+        "comments": comments,
+        "reposts": reposts,
+        "engagement_rate": er,
+        "views_per_day": views_per_day,
+        "duration": duration,
+        "upload_date_vn": upload_date_vn,
+        "age_days": age_days,
+    }
+
+
 def _probe_tiktok_real_metrics(item: Dict[str, str]) -> Optional[Dict[str, Any]]:
-    """Fetch 100% REAL TikTok metrics (views, likes, comments, shares, upload date, author, caption) via yt-dlp metadata-only."""
+    """Fetch 100% REAL TikTok metrics: tries zero-CPU TikWM JSON API first (works reliably on Render 0.1 vCPU), falls back to yt-dlp."""
+    res = _probe_tiktok_via_tikwm(item)
+    if res and res.get("id"):
+        return res
     url = item.get("url") or ""
     if not url or "/photo/" in url.lower():
         return None
@@ -194,7 +277,7 @@ def _probe_tiktok_real_metrics(item: Dict[str, str]) -> Optional[Dict[str, Any]]
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "socket_timeout": 6,
+        "socket_timeout": 10,
         "retries": 0,
         "extractor_retries": 0,
     }
@@ -329,6 +412,9 @@ def _fetch_real_vn_shopping_prices(
                     link = (it.get("link") or "").strip()
                     if not title or not price_vnd:
                         continue
+                    low_t = title.lower()
+                    if any(bad in low_t for bad in ("nhẫn vàng", "dây chuyền", "bông tai", "lắc tay", "trang sức", "đồng hồ")):
+                        continue
                     key = f"{title[:40].lower()}|{price_vnd}"
                     if key in seen:
                         continue
@@ -441,43 +527,45 @@ def _collect_verified_fashion_dataset(
         except Exception:
             pass
 
-    # 2. Run ALL probes in parallel with a strict 14s ceiling so slow sockets NEVER hang!
+    # 2. Run zero-CPU TikWM real-metrics probe (up to 10 videos) IN PARALLEL with Shopping, Google Trends VN & News RSS!
     verified_videos: List[Dict[str, Any]] = []
     shopping_items: List[Dict[str, Any]] = []
     google_trends_vn: List[Dict[str, str]] = []
     news_items: List[Dict[str, str]] = []
 
-    ex = ThreadPoolExecutor(max_workers=12)
-    try:
-        vid_futs = [ex.submit(_probe_tiktok_real_metrics, cand) for cand in raw_tiktok_candidates[:12]]
+    def _probe_batch_tiktok(cands: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+        out_v: List[Dict[str, Any]] = []
+        started = time.monotonic()
+        for c in cands[:10]:
+            if time.monotonic() - started > 28.0 and len(out_v) >= 5:
+                break
+            r = _probe_tiktok_real_metrics(c)
+            if r and r.get("id"):
+                out_v.append(r)
+        return out_v
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        vid_fut = ex.submit(_probe_batch_tiktok, raw_tiktok_candidates)
         shop_fut = ex.submit(_fetch_real_vn_shopping_prices, shop_queries, serper_key, 36)
         gt_fut = ex.submit(_fetch_google_trends_vn, 10)
         news_fut = ex.submit(_fetch_google_news_rss, rss_queries, 6)
 
         try:
-            for fut in as_completed(vid_futs, timeout=14.0):
-                try:
-                    res = fut.result()
-                    if res and res.get("id"):
-                        verified_videos.append(res)
-                except Exception:
-                    pass
+            verified_videos = vid_fut.result(timeout=35.0) or []
         except Exception:
-            pass  # Keep all videos that finished within 14s!
-
-        for target_name, fut_obj in (("shop", shop_fut), ("gt", gt_fut), ("news", news_fut)):
-            try:
-                val = fut_obj.result(timeout=6.0) or []
-                if target_name == "shop":
-                    shopping_items = val
-                elif target_name == "gt":
-                    google_trends_vn = val
-                else:
-                    news_items = val
-            except Exception:
-                pass
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
+            verified_videos = []
+        try:
+            shopping_items = shop_fut.result(timeout=12.0) or []
+        except Exception:
+            shopping_items = []
+        try:
+            google_trends_vn = gt_fut.result(timeout=10.0) or []
+        except Exception:
+            google_trends_vn = []
+        try:
+            news_items = news_fut.result(timeout=10.0) or []
+        except Exception:
+            news_items = []
 
     # Sort verified videos by real viral score (views + engagement) descending!
     verified_videos.sort(
