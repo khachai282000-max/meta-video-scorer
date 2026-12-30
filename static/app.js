@@ -7,6 +7,9 @@ let settingsCache = null;
 let selectedUploadFile = null;
 let currentUser = null;
 let adminPollTimer = null;
+let currentTrendCategory = 'all';
+let trendCacheByCat = {};
+let trendAutoTimer = null;
 
 function esc(str) {
   return String(str ?? '')
@@ -27,6 +30,9 @@ function showToast(msg) {
 function switchTab(tabName) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
+  if (tabName === 'trends') {
+    loadFashionTrends(currentTrendCategory, false);
+  }
 }
 
 function quickRun(keyword) {
@@ -862,6 +868,7 @@ function applyAuthUI(user, pendingCount = 0) {
     authScreen.classList.remove('hidden');
     appShell.classList.add('hidden');
     clearInterval(adminPollTimer);
+    clearInterval(trendAutoTimer);
     return;
   }
 
@@ -876,11 +883,15 @@ function applyAuthUI(user, pendingCount = 0) {
   document.getElementById('btnSettingsTop').classList.toggle('hidden', !isAdmin);
   updatePendingBadge(pendingCount);
   loadSettings();
+  loadFashionTrends('all', false);
 
   clearInterval(adminPollTimer);
   if (isAdmin) {
     adminPollTimer = setInterval(refreshPendingCount, 20000);
   }
+  clearInterval(trendAutoTimer);
+  // Check every 15 minutes so 3-hour server updates reflect automatically in real time!
+  trendAutoTimer = setInterval(() => loadFashionTrends(currentTrendCategory, false, true), 15 * 60 * 1000);
 }
 
 function updatePendingBadge(cnt) {
@@ -1182,4 +1193,183 @@ async function adminImportBackupFile(input) {
   } catch (e) {
     showToast('❌ Không đọc được file JSON sao lưu.');
   }
+}
+
+
+/* ================= REAL-TIME DAILY FASHION TRENDS (EVERY 3 HOURS) ================= */
+function _heatBadgeHtml(heat, score) {
+  const h = (heat || 'ĐANG LÊN').toUpperCase();
+  let cls = 'trend-heat-rising';
+  let icon = '📈';
+  if (h.includes('BÙNG')) { cls = 'trend-heat-boom'; icon = '🔥'; }
+  else if (h.includes('NGÁCH')) { cls = 'trend-heat-niche'; icon = '💡'; }
+  return `<span class="badge ${cls}">${icon} ${esc(h)} · ${esc(score || 85)}°</span>`;
+}
+
+function selectTrendCategory(cat) {
+  currentTrendCategory = cat;
+  document.querySelectorAll('.trend-cat-btn').forEach(b => b.classList.toggle('active', b.dataset.tcat === cat));
+  loadFashionTrends(cat, false);
+}
+
+async function refreshCurrentTrends() {
+  const btn = document.getElementById('btnRefreshTrends');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang quét Trend mới nhất...'; }
+  try {
+    await loadFashionTrends(currentTrendCategory, true);
+    showToast('✅ Đã cập nhật Trend Thời Trang thời gian thực mới nhất!');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Cập nhật Trend ngay'; }
+  }
+}
+
+async function loadFashionTrends(category = 'all', force = false, silent = false) {
+  const grid = document.getElementById('trendCardsGrid');
+  const miniGrid = document.getElementById('miniTrendsGrid');
+  if (!silent && grid && category === currentTrendCategory && (!trendCacheByCat[category] || force)) {
+    grid.innerHTML = '<div class="empty-state">⏳ Đang quét dữ liệu TikTok &amp; Google Việt Nam và tổng hợp Trend thời trang...</div>';
+  }
+  try {
+    const url = force ? '/api/trends/refresh' : `/api/trends?category=${encodeURIComponent(category)}`;
+    const res = await fetch(url, force
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ category }) }
+      : undefined
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Không tải được Trend Thời Trang');
+    trendCacheByCat[category] = data;
+
+    // Always update Tab 1 Mini Strip when 'all' loads
+    if (category === 'all') {
+      renderMiniTrendsStrip(data);
+    }
+    if (category === currentTrendCategory) {
+      renderFullTrendsPanel(data);
+    }
+  } catch (err) {
+    if (!silent) {
+      if (category === 'all' && miniGrid) {
+        miniGrid.innerHTML = `<div class="muted" style="font-size:12.5px;">⚠️ ${esc(err.message)}</div>`;
+      }
+      if (category === currentTrendCategory && grid) {
+        grid.innerHTML = `<div class="empty-state">⚠️ ${esc(err.message)}</div>`;
+      }
+    }
+  }
+}
+
+function renderMiniTrendsStrip(data) {
+  const grid = document.getElementById('miniTrendsGrid');
+  const timeEl = document.getElementById('miniTrendsTime');
+  if (!grid) return;
+  if (timeEl) {
+    timeEl.textContent = `Cập nhật ${data.updated_vn || ''} · Tự làm mới 3h/lần`;
+  }
+  const items = (data.trends || []).slice(0, 4);
+  if (!items.length) {
+    grid.innerHTML = '<div class="muted" style="font-size:12.5px;">Chưa có dữ liệu trend hôm nay.</div>';
+    return;
+  }
+  grid.innerHTML = items.map(t => `
+    <div class="trend-mini-card" onclick='huntFromTrend(${JSON.stringify(t.search_keyword || t.name)})' title="Bấm để săn &amp; chấm 5 video TikTok đạt chuẩn ngay!">
+      <div class="trend-mini-top">
+        <span style="color:#93c5fd;font-weight:700;">#${t.rank} · ${esc(t.category_label)}</span>
+        ${_heatBadgeHtml(t.heat, t.heat_score)}
+      </div>
+      <div class="trend-mini-name">${esc(t.name)}</div>
+      <div class="trend-mini-meta">
+        <span>💰 ${esc(t.price_range || 'Phổ thông')}</span>
+        <span style="color:#60a5fa;font-weight:700;">🚀 Săn video →</span>
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderFullTrendsPanel(data) {
+  const metaEl = document.getElementById('trendMetaLine');
+  const banner = document.getElementById('trendSeasonBanner');
+  const seasonTitle = document.getElementById('trendSeasonTitle');
+  const sourcesBadge = document.getElementById('trendSourcesBadge');
+  const summaryText = document.getElementById('trendSummaryText');
+  const grid = document.getElementById('trendCardsGrid');
+  if (!grid) return;
+
+  if (metaEl) {
+    const mins = data.next_update_in_minutes || 180;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    const countdown = h > 0 ? `${h}g ${m}p` : `${m} phút`;
+    metaEl.innerHTML = `Cập nhật lúc <strong>${esc(data.updated_vn || '')}</strong> · Lần tự động cập nhật tới sau <strong>~${countdown}</strong> (${esc(data.next_update_vn || '')}) · AI: <code>${esc(data.model_used || '')}</code>`;
+  }
+
+  if (banner && (data.summary || data.season_note)) {
+    banner.classList.remove('hidden');
+    if (seasonTitle) seasonTitle.textContent = `🗓️ ${data.category_label || 'Trend Thời Trang'}`;
+    if (sourcesBadge) sourcesBadge.textContent = `📡 Quét ${data.sources_count || 0} nguồn thực tế VN`;
+    if (summaryText) {
+      summaryText.innerHTML = `<div>${esc(data.summary || '')}</div>${data.season_note ? `<div style="margin-top:4px;font-size:12px;color:#93c5fd;">${esc(data.season_note)}</div>` : ''}`;
+    }
+  }
+
+  const items = data.trends || [];
+  if (!items.length) {
+    grid.innerHTML = '<div class="empty-state">Chưa có dữ liệu trend cho ngách này. Bấm "🔄 Cập nhật Trend ngay" để quét!</div>';
+    return;
+  }
+
+  grid.innerHTML = items.map(t => `
+    <article class="trend-card">
+      <div class="trend-card-head">
+        <div>
+          <div style="font-size:11.5px;color:#93c5fd;font-weight:700;margin-bottom:3px;">
+            TOP #${t.rank} · ${esc(t.category_label)}
+          </div>
+          <div class="trend-card-title">${esc(t.name)}</div>
+        </div>
+        ${_heatBadgeHtml(t.heat, t.heat_score)}
+      </div>
+
+      <div class="trend-info-list">
+        <div><strong>🔥 Vì sao đang hot:</strong> ${esc(t.why_trending)}</div>
+        <div><strong>🎯 Tệp khách:</strong> ${esc(t.target_audience)}</div>
+        <div><strong>💰 Tầm giá dễ chốt:</strong> <span style="color:#6ee7b7;font-weight:700;">${esc(t.price_range)}</span></div>
+      </div>
+
+      ${t.hook_idea ? `<div class="trend-hook-box"><strong>🎬 Góc quay &amp; Hook 3s ăn đề xuất:</strong> ${esc(t.hook_idea)}</div>` : ''}
+
+      ${t.hashtags ? `<div style="font-size:11.5px;color:#94a3b8;">${esc(t.hashtags)}</div>` : ''}
+
+      <div class="trend-actions">
+        <button class="btn btn-primary btn-sm" onclick='huntFromTrend(${JSON.stringify(t.search_keyword || t.name)})'>
+          🚀 Săn 5 video TikTok Đạt chuẩn
+        </button>
+        <button class="btn btn-outline btn-sm" onclick='writeContentFromTrend(${JSON.stringify(t.name)}, ${JSON.stringify(t.price_range || "")}, ${JSON.stringify((t.why_trending || "") + ". " + (t.hook_idea || ""))})'>
+          ✍️ Viết Content
+        </button>
+        ${t.sample_url ? `<a class="btn btn-ghost btn-sm" href="${esc(t.sample_url)}" target="_blank" rel="noopener">↗️ Video mẫu</a>` : ''}
+      </div>
+    </article>
+  `).join('');
+}
+
+function huntFromTrend(keyword) {
+  switchTab('search');
+  const inp = document.getElementById('searchQuery');
+  if (inp) {
+    inp.value = keyword;
+    inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  showToast(`🎯 Bắt đầu săn 5 video TikTok Đạt chuẩn cho trend "${keyword}"!`);
+  startSearchJob();
+}
+
+function writeContentFromTrend(name, priceRange, notes) {
+  switchTab('content');
+  const topicEl = document.getElementById('csTopic');
+  const priceEl = document.getElementById('csPrice');
+  const notesEl = document.getElementById('csNotes');
+  if (topicEl) topicEl.value = name;
+  if (priceEl) priceEl.value = priceRange;
+  if (notesEl) notesEl.value = notes;
+  showToast(`✍️ Đã điền sẵn trend "${name}" — bấm "Tạo trọn bộ Content" để viết ngay!`);
 }

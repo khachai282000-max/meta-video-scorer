@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sếp Hải — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
-  <link rel="stylesheet" href="/static/style.css?v=128" />
+  <link rel="stylesheet" href="/static/style.css?v=129" />
 </head>
 <body>
   <div class="bg-glow bg-glow-1"></div>
@@ -103,6 +103,7 @@
     <section class="card command-card">
       <div class="tabs">
         <button class="tab active" data-tab="search" onclick="switchTab('search')">🔍 Tự động tìm &amp; chấm video</button>
+        <button class="tab" data-tab="trends" onclick="switchTab('trends')">🔥 Trend Thời Trang</button>
         <button class="tab" data-tab="links" onclick="switchTab('links')">🔗 Dán link video (TikTok / YT / FB)</button>
         <button class="tab" data-tab="upload" onclick="switchTab('upload')">📤 Tải video từ máy lên</button>
         <button class="tab" data-tab="content" onclick="switchTab('content')">✍️ Làm Content đăng Meta</button>
@@ -132,6 +133,20 @@
           <button class="chip" onclick="quickRun('set đồ thu đông cho bé')">🧸 Set đồ thu đông cho bé</button>
           <button class="chip" onclick="quickRun('thời trang công sở nữ')">👗 Thời trang nữ</button>
           <button class="chip" onclick="quickRun('gia dụng thông minh')">🏠 Gia dụng thông minh</button>
+        </div>
+
+        <!-- LIVE DAILY FASHION TRENDS MINI STRIP (Top 4 Hot Trends) -->
+        <div id="miniTrendsBox" class="trend-strip">
+          <div class="trend-strip-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="trend-strip-title">🔥 Trend Thời Trang Nóng Hôm Nay</span>
+              <span id="miniTrendsTime" class="trend-time-pill">Đang tải trend thời gian thực...</span>
+            </div>
+            <button class="btn btn-outline btn-sm" onclick="switchTab('trends')">📊 Xem tất cả 5 ngách Trend →</button>
+          </div>
+          <div id="miniTrendsGrid" class="trend-mini-grid">
+            <div class="muted" style="font-size:12.5px;">⏳ Đang quét xu hướng thời trang mới nhất tại Việt Nam...</div>
+          </div>
         </div>
 
         <div class="options-grid">
@@ -209,6 +224,42 @@
               <option value="false">🔄 Cho phép quét lại video đã chấm</option>
             </select>
           </div>
+        </div>
+      </div>
+
+      <!-- TAB 6: DAILY REAL-TIME FASHION TRENDS -->
+      <div id="tab-trends" class="tab-panel">
+        <div class="trend-panel-head">
+          <div>
+            <div style="font-size:17px;font-weight:800;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>🔥 Bảng Tin Trend Thời Trang Việt Nam</span>
+              <span class="badge badge-info">⏱️ Tự động cập nhật mỗi 3 tiếng</span>
+            </div>
+            <div id="trendMetaLine" class="muted" style="font-size:12.5px;margin-top:4px;">
+              Đang tải dữ liệu xu hướng thời gian thực...
+            </div>
+          </div>
+          <button id="btnRefreshTrends" class="btn btn-primary btn-sm" onclick="refreshCurrentTrends()">🔄 Cập nhật Trend ngay</button>
+        </div>
+
+        <div class="trend-cat-bar">
+          <button class="trend-cat-btn active" data-tcat="all" onclick="selectTrendCategory('all')">🔥 Tất cả</button>
+          <button class="trend-cat-btn" data-tcat="women" onclick="selectTrendCategory('women')">👗 Thời trang nữ</button>
+          <button class="trend-cat-btn" data-tcat="kids" onclick="selectTrendCategory('kids')">👶 Thời trang trẻ em</button>
+          <button class="trend-cat-btn" data-tcat="men" onclick="selectTrendCategory('men')">👔 Thời trang nam</button>
+          <button class="trend-cat-btn" data-tcat="seasonal" onclick="selectTrendCategory('seasonal')">🗓️ Theo mùa / Dịp lễ</button>
+        </div>
+
+        <div id="trendSeasonBanner" class="meta-callout pass hidden" style="margin-bottom:14px;">
+          <div class="meta-callout-title">
+            <span id="trendSeasonTitle">🗓️ Bối cảnh thị trường hôm nay</span>
+            <span id="trendSourcesBadge" class="badge badge-info"></span>
+          </div>
+          <div id="trendSummaryText"></div>
+        </div>
+
+        <div id="trendCardsGrid" class="trend-grid">
+          <div class="empty-state">⏳ Đang quét &amp; tổng hợp Trend Thời Trang mới nhất...</div>
         </div>
       </div>
 
@@ -715,7 +766,7 @@
   </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=128"></script>
-  <script src="/static/image_studio.js?v=128"></script>
+  <script src="/static/app.js?v=129"></script>
+  <script src="/static/image_studio.js?v=129"></script>
 </body>
 </html>
