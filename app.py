@@ -23,6 +23,11 @@ from services.fashion_trends import (
     get_fashion_trends,
     start_trends_background_refresher,
 )
+from services.tiktok_keywords import (
+    get_top_tiktok_keywords,
+    lookup_product_tiktok_keywords,
+    start_keywords_background_refresher,
+)
 from services.image_editor import analyze_and_plan_image_edit
 from services.meta_scorer import (
     PROVIDER_PRESETS,
@@ -762,9 +767,14 @@ class TrendRefreshRequest(BaseModel):
     category: str = "all"
 
 
+class KeywordLookupRequest(BaseModel):
+    query: str = ""
+
+
 @app.on_event("startup")
 def _on_startup():
     start_trends_background_refresher(DATA_DIR, _load_config)
+    start_keywords_background_refresher(DATA_DIR, _load_config)
 
 
 @app.get("/api/health")
@@ -1238,6 +1248,35 @@ def api_refresh_trends(req: TrendRefreshRequest):
     cfg = _load_config()
     try:
         return get_fashion_trends(data_dir=DATA_DIR, cfg=cfg, category=req.category or "all", force=True)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/keywords/tiktok")
+def api_get_tiktok_keywords(category: str = "all", force: bool = False):
+    cfg = _load_config()
+    try:
+        return get_top_tiktok_keywords(data_dir=DATA_DIR, cfg=cfg, category=category, force=force)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/keywords/tiktok/refresh")
+def api_refresh_tiktok_keywords(req: TrendRefreshRequest):
+    cfg = _load_config()
+    try:
+        return get_top_tiktok_keywords(data_dir=DATA_DIR, cfg=cfg, category=req.category or "all", force=True)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/keywords/tiktok/lookup")
+def api_lookup_tiktok_keywords(req: KeywordLookupRequest):
+    cfg = _load_config()
+    try:
+        return lookup_product_tiktok_keywords(seed_query=req.query, cfg=cfg)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
