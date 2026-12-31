@@ -1218,3 +1218,121 @@ html, body {
   grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
   gap: 12px;
 }
+
+/* Top TikTok Search Keywords Tab */
+.kw-lookup-box {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.1), rgba(99, 102, 241, 0.08));
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+.kw-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.kw-hashtag-box {
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 12px;
+  padding: 11px 14px;
+}
+.kw-hashtag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.kw-hashtag-list {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.kw-hashtag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--border);
+  color: #93c5fd;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: border-color 0.15s ease;
+}
+.kw-hashtag-chip:hover {
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+.kw-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.kw-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 15px;
+  border-radius: 12px;
+  background: rgba(10, 16, 30, 0.84);
+  border: 1px solid var(--border);
+}
+.kw-row:hover {
+  border-color: rgba(59, 130, 246, 0.55);
+}
+.kw-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.kw-rank {
+  min-width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.18);
+  border: 1px solid rgba(59, 130, 246, 0.4);
+  color: #93c5fd;
+  font-weight: 800;
+  font-size: 13px;
+  display: grid;
+  place-items: center;
+}
+.kw-rank.top3 {
+  background: linear-gradient(135deg, #f59e0b, #ef4444);
+  border-color: transparent;
+  color: #fff;
+}
+.kw-title {
+  font-size: 15px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+.kw-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.kw-tip {
+  font-size: 12.2px;
+  color: #cbd5e1;
+  margin-top: 5px;
+}
+.kw-actions {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  align-items: center;
+}

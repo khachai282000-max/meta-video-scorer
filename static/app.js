@@ -10,6 +10,9 @@ let adminPollTimer = null;
 let currentTrendCategory = 'all';
 let trendCacheByCat = {};
 let trendAutoTimer = null;
+let currentKwCategory = 'all';
+let currentKwIntent = 'ALL';
+let kwCacheByCat = {};
 
 function esc(str) {
   return String(str ?? '')
@@ -32,6 +35,8 @@ function switchTab(tabName) {
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
   if (tabName === 'trends') {
     loadFashionTrends(currentTrendCategory, false);
+  } else if (tabName === 'keywords') {
+    loadTiktokKeywords(currentKwCategory, false);
   }
 }
 
@@ -1510,4 +1515,197 @@ function writeContentFromTrend(name, priceRange, notes) {
   if (priceEl) priceEl.value = priceRange;
   if (notesEl) notesEl.value = notes;
   showToast(`✍️ Đã điền sẵn trend "${name}" — bấm "Tạo trọn bộ Content" để viết ngay!`);
+}
+
+
+/* ================= TOP TIKTOK SEARCH KEYWORDS & PRODUCT EXPLORER ================= */
+function selectKwCategory(cat) {
+  currentKwCategory = cat;
+  document.querySelectorAll('.kw-cat-btn').forEach(b => b.classList.toggle('active', b.dataset.kcat === cat));
+  loadTiktokKeywords(cat, false);
+}
+
+function setKwIntentFilter(intent) {
+  currentKwIntent = intent;
+  document.querySelectorAll('.kw-intent-pill').forEach(p => p.classList.toggle('active', p.dataset.intent === intent));
+  const data = kwCacheByCat[currentKwCategory];
+  if (data) renderKeywordsMain(data);
+}
+
+async function refreshCurrentKeywords() {
+  const btn = document.getElementById('btnRefreshKw');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang quét từ khóa mới...'; }
+  try {
+    await loadTiktokKeywords(currentKwCategory, true);
+    showToast('✅ Đã cập nhật Top Từ Khóa TikTok mới nhất!');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Quét mới ngay'; }
+  }
+}
+
+async function loadTiktokKeywords(category = 'all', force = false) {
+  const box = document.getElementById('kwListContainer');
+  if (box && (!kwCacheByCat[category] || force)) {
+    box.innerHTML = '<div class="empty-state">⏳ Đang quét từ khóa tìm kiếm thật trên TikTok Discover &amp; Tag Việt Nam...</div>';
+  }
+  try {
+    const url = force ? '/api/keywords/tiktok/refresh' : `/api/keywords/tiktok?category=${encodeURIComponent(category)}`;
+    const res = await fetch(url, force
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ category }) }
+      : undefined
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Không tải được từ khóa TikTok');
+    kwCacheByCat[category] = data;
+    if (category === currentKwCategory) {
+      renderKeywordsMain(data);
+    }
+  } catch (err) {
+    if (box && category === currentKwCategory) {
+      box.innerHTML = `<div class="empty-state">⚠️ ${esc(err.message)}</div>`;
+    }
+  }
+}
+
+function _renderKwRowsHtml(items) {
+  if (!items.length) {
+    return '<div class="empty-state">Không có từ khóa nào khớp bộ lọc này.</div>';
+  }
+  return items.map((k, idx) => {
+    const rankNum = k.rank || (idx + 1);
+    const srcBadge = k.source_type === 'tiktok_discover'
+      ? '<span class="badge badge-pass">🎵 TikTok Discover thật</span>'
+      : '<span class="badge badge-info">🔍 Gợi ý tìm kiếm VN</span>';
+    const intentCls = k.intent === 'buy' ? 'badge-warn' : (k.intent === 'style' ? 'badge-info' : 'trend-heat-boom');
+    const metricBadge = k.metric_hint ? `<span class="badge badge-pass">📊 ${esc(k.metric_hint)}</span>` : '';
+    return `
+      <div class="kw-row">
+        <div class="kw-left">
+          <div class="kw-rank ${rankNum <= 3 ? 'top3' : ''}">#${rankNum}</div>
+          <div style="min-width:0;flex:1;">
+            <div class="kw-title">${esc(k.keyword)}</div>
+            <div class="kw-badges">
+              ${srcBadge}
+              <span class="badge ${intentCls}">${esc(k.intent_label)}</span>
+              ${metricBadge}
+            </div>
+            ${k.usage_tip ? `<div class="kw-tip">💡 ${esc(k.usage_tip)}</div>` : ''}
+          </div>
+        </div>
+        <div class="kw-actions">
+          <button class="btn btn-primary btn-sm" onclick='huntFromTrend(${JSON.stringify(k.keyword)})'>🚀 Săn 5 video</button>
+          <button class="btn btn-outline btn-sm" onclick='writeContentFromTrend(${JSON.stringify(k.keyword)}, "", ${JSON.stringify("Từ khóa khách đang tìm nhiều trên TikTok: " + k.keyword + ". " + (k.usage_tip || ""))})'>✍️ Content</button>
+          ${k.proof_url ? `<a class="btn btn-ghost btn-sm" href="${esc(k.proof_url)}" target="_blank" rel="noopener">↗️ Mở TikTok</a>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderKeywordsMain(data) {
+  const metaEl = document.getElementById('kwMetaLine');
+  const auditEl = document.getElementById('kwAuditBadges');
+  const hashBox = document.getElementById('kwHashtagsBox');
+  const hashList = document.getElementById('kwHashtagsList');
+  const listEl = document.getElementById('kwListContainer');
+  if (!listEl) return;
+
+  if (metaEl) {
+    const mins = data.next_update_in_minutes || 180;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    const countdown = h > 0 ? `${h}g ${m}p` : `${m} phút`;
+    metaEl.innerHTML = `Cập nhật lúc <strong>${esc(data.updated_vn || '')}</strong> · Tự làm mới mỗi 3 tiếng (sau ~<strong>${countdown}</strong>) · ${esc(data.season_note || '')}`;
+  }
+
+  const au = data.audit_stats || {};
+  if (auditEl) {
+    auditEl.innerHTML = `
+      <span class="badge badge-pass">🎵 ${au.discover_count || 0} trang TikTok Discover thật</span>
+      <span class="badge badge-info">🔍 ${au.autocomplete_count || 0} gợi ý tìm kiếm VN</span>
+      <span class="badge badge-warn">#️⃣ ${au.hashtags_count || 0} hashtag thật</span>
+    `;
+  }
+
+  const tags = data.hashtags || [];
+  if (hashBox && hashList) {
+    if (tags.length) {
+      hashBox.classList.remove('hidden');
+      hashList.innerHTML = tags.map(t => `
+        <a class="kw-hashtag-chip" href="${esc(t.proof_url || '#')}" target="_blank" rel="noopener" title="${esc(t.snippet || '')}">
+          <span>${esc(t.tag)}</span>
+          ${t.metric_hint ? `<span style="color:#6ee7b7;font-size:10.5px;">· ${esc(t.metric_hint)}</span>` : ''}
+        </a>
+      `).join('');
+    } else {
+      hashBox.classList.add('hidden');
+    }
+  }
+
+  const allKws = data.keywords || [];
+  const filtered = currentKwIntent === 'ALL' ? allKws : allKws.filter(k => k.intent === currentKwIntent);
+  listEl.innerHTML = _renderKwRowsHtml(filtered);
+}
+
+function copySeoHashtags() {
+  const data = kwCacheByCat[currentKwCategory];
+  const pack = data?.seo_hashtag_pack || '';
+  if (!pack) return showToast('⚠️ Chưa có bộ hashtag để copy.');
+  copyText(pack);
+}
+
+function quickLookupKw(seed) {
+  const inp = document.getElementById('kwLookupInput');
+  if (inp) inp.value = seed;
+  lookupProductKeywords();
+}
+
+async function lookupProductKeywords() {
+  const inp = document.getElementById('kwLookupInput');
+  const q = (inp?.value || '').trim();
+  if (!q) {
+    showToast('⚠️ Hãy nhập tên sản phẩm cần tra từ khóa TikTok!');
+    inp?.focus();
+    return;
+  }
+  const btn = document.getElementById('btnLookupKw');
+  const out = document.getElementById('kwLookupResult');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang quét TikTok Discover...'; }
+  if (out) {
+    out.classList.remove('hidden');
+    out.innerHTML = '<div class="empty-state">⏳ Đang quét các từ khóa khách VN tìm kiếm nhiều nhất trên TikTok cho "' + esc(q) + '"...</div>';
+  }
+  try {
+    const res = await fetch('/api/keywords/tiktok/lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: q }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Không tra được từ khóa');
+    const au = data.audit_stats || {};
+    const tagsHtml = (data.hashtags || []).length
+      ? `<div style="margin:8px 0;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+           <strong style="font-size:12px;color:#fde68a;">Hashtag thật:</strong>
+           ${data.hashtags.slice(0, 8).map(t => `<a class="kw-hashtag-chip" href="${esc(t.proof_url)}" target="_blank" rel="noopener">${esc(t.tag)}</a>`).join('')}
+           ${data.seo_hashtag_pack ? `<button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(data.seo_hashtag_pack)})'>📋 Copy hashtag</button>` : ''}
+         </div>`
+      : '';
+    out.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="font-size:13.5px;font-weight:800;color:#6ee7b7;">
+          ✅ Tìm thấy ${au.total_keywords || 0} từ khóa TikTok thật cho "${esc(data.query)}" (${au.discover_count || 0} TikTok Discover · ${au.autocomplete_count || 0} gợi ý tìm kiếm)
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('kwLookupResult').classList.add('hidden')">✕ Thu gọn</button>
+      </div>
+      ${tagsHtml}
+      <div class="kw-list">${_renderKwRowsHtml(data.keywords || [])}</div>
+    `;
+    showToast(`✅ Đã quét xong ${au.total_keywords || 0} từ khóa TikTok thật cho "${q}"!`);
+  } catch (err) {
+    if (out) out.innerHTML = `<div class="empty-state">⚠️ ${esc(err.message)}</div>`;
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔎 Tra từ khóa TikTok thật'; }
+  }
 }

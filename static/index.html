@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sếp Hải — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
-  <link rel="stylesheet" href="/static/style.css?v=130" />
+  <link rel="stylesheet" href="/static/style.css?v=131" />
 </head>
 <body>
   <div class="bg-glow bg-glow-1"></div>
@@ -104,6 +104,7 @@
       <div class="tabs">
         <button class="tab active" data-tab="search" onclick="switchTab('search')">🔍 Tự động tìm &amp; chấm video</button>
         <button class="tab" data-tab="trends" onclick="switchTab('trends')">🔥 Trend Thời Trang</button>
+        <button class="tab" data-tab="keywords" onclick="switchTab('keywords')">🔎 Từ khóa Hot TikTok</button>
         <button class="tab" data-tab="links" onclick="switchTab('links')">🔗 Dán link video (TikTok / YT / FB)</button>
         <button class="tab" data-tab="upload" onclick="switchTab('upload')">📤 Tải video từ máy lên</button>
         <button class="tab" data-tab="content" onclick="switchTab('content')">✍️ Làm Content đăng Meta</button>
@@ -268,6 +269,82 @@
           <summary id="trendRawAuditSummary">🔬 Mở kiểm chứng 100% dữ liệu nguồn thật vừa quét (Video TikTok + Giá Shopee/VN)</summary>
           <div id="trendRawAuditBody" class="mt-12"></div>
         </details>
+      </div>
+
+      <!-- TAB 7: TOP TIKTOK SEARCH KEYWORDS & PRODUCT KEYWORD EXPLORER -->
+      <div id="tab-keywords" class="tab-panel">
+        <div class="trend-panel-head">
+          <div>
+            <div style="font-size:17px;font-weight:800;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>🔎 Top Từ Khóa Tìm Kiếm Nhiều Nhất Trên TikTok Thời Trang</span>
+              <span class="badge badge-pass">✅ 100% nguồn TikTok Discover &amp; Tag thật</span>
+            </div>
+            <div id="kwMetaLine" class="muted" style="font-size:12.5px;margin-top:4px;">
+              Đang tải bảng từ khóa tìm kiếm thực tế tại Việt Nam...
+            </div>
+          </div>
+          <button id="btnRefreshKw" class="btn btn-primary btn-sm" onclick="refreshCurrentKeywords()">🔄 Quét mới ngay</button>
+        </div>
+
+        <!-- ON-DEMAND PRODUCT KEYWORD EXPLORER -->
+        <div class="kw-lookup-box">
+          <div style="font-size:13.5px;font-weight:800;color:#93c5fd;margin-bottom:8px;">
+            🎯 Tra cứu từ khóa khách đang gõ trên TikTok theo sản phẩm bất kỳ của shop
+          </div>
+          <div class="search-bar-row">
+            <input
+              id="kwLookupInput"
+              type="text"
+              class="input"
+              placeholder="Nhập tên sản phẩm (VD: áo ngực, quần nỉ lót lông, áo dài bé gái, váy dự tiệc...)"
+              onkeydown="if(event.key==='Enter') lookupProductKeywords()"
+            />
+            <button id="btnLookupKw" class="btn btn-primary" onclick="lookupProductKeywords()">🔎 Tra từ khóa TikTok thật</button>
+          </div>
+          <div class="presets-row" style="margin-top:8px;margin-bottom:0;">
+            <span class="presets-label">Tra nhanh:</span>
+            <button class="chip" onclick="quickLookupKw('áo ngực')">👙 Áo ngực</button>
+            <button class="chip" onclick="quickLookupKw('quần nỉ lót lông')">👖 Quần nỉ lót lông</button>
+            <button class="chip" onclick="quickLookupKw('áo dài tết')">🧧 Áo dài Tết</button>
+            <button class="chip" onclick="quickLookupKw('đồ bộ trẻ em')">👶 Đồ bộ trẻ em</button>
+            <button class="chip" onclick="quickLookupKw('áo khoác nam')">🧥 Áo khoác nam</button>
+          </div>
+          <div id="kwLookupResult" class="hidden mt-12"></div>
+        </div>
+
+        <!-- 5 CATEGORY PILLS -->
+        <div class="trend-cat-bar" style="margin-top:14px;">
+          <button class="kw-cat-btn trend-cat-btn active" data-kcat="all" onclick="selectKwCategory('all')">🔥 Tất cả</button>
+          <button class="kw-cat-btn trend-cat-btn" data-kcat="women" onclick="selectKwCategory('women')">👗 Thời trang nữ</button>
+          <button class="kw-cat-btn trend-cat-btn" data-kcat="kids" onclick="selectKwCategory('kids')">👶 Thời trang trẻ em</button>
+          <button class="kw-cat-btn trend-cat-btn" data-kcat="men" onclick="selectKwCategory('men')">👔 Thời trang nam</button>
+          <button class="kw-cat-btn trend-cat-btn" data-kcat="seasonal" onclick="selectKwCategory('seasonal')">🗓️ Theo mùa / Dịp lễ</button>
+        </div>
+
+        <!-- INTENT FILTER & AUDIT SUMMARY -->
+        <div class="kw-toolbar-row">
+          <div class="filter-pills">
+            <button class="filter-pill kw-intent-pill active" data-intent="ALL" onclick="setKwIntentFilter('ALL')">Tất cả ý định</button>
+            <button class="filter-pill kw-intent-pill" data-intent="buy" onclick="setKwIntentFilter('buy')">🛒 Hỏi mua / Sản phẩm</button>
+            <button class="filter-pill kw-intent-pill" data-intent="style" onclick="setKwIntentFilter('style')">👗 Hỏi cách phối đồ</button>
+            <button class="filter-pill kw-intent-pill" data-intent="trend" onclick="setKwIntentFilter('trend')">🔥 Xu hướng / Review</button>
+          </div>
+          <div id="kwAuditBadges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+        </div>
+
+        <!-- TOP REAL HASHTAGS BAR -->
+        <div id="kwHashtagsBox" class="kw-hashtag-box hidden">
+          <div class="kw-hashtag-head">
+            <span style="font-weight:700;font-size:13px;color:#fde68a;">#️⃣ Top Hashtag TikTok Thời Trang Thật (Bấm copy dán bài SEO)</span>
+            <button class="btn btn-outline btn-sm" onclick="copySeoHashtags()">📋 Copy trọn bộ Hashtag</button>
+          </div>
+          <div id="kwHashtagsList" class="kw-hashtag-list"></div>
+        </div>
+
+        <!-- RANKED VERIFIED KEYWORDS LIST -->
+        <div id="kwListContainer" class="kw-list mt-12">
+          <div class="empty-state">⏳ Đang quét từ khóa tìm kiếm thật trên TikTok Việt Nam...</div>
+        </div>
       </div>
 
       <!-- TAB 2: DIRECT LINKS -->
@@ -773,7 +850,7 @@
   </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=130"></script>
-  <script src="/static/image_studio.js?v=130"></script>
+  <script src="/static/app.js?v=131"></script>
+  <script src="/static/image_studio.js?v=131"></script>
 </body>
 </html>
