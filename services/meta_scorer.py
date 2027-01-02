@@ -107,8 +107,33 @@ CHỈ TRẢ VỀ 1 OBJECT JSON HỢP LỆ DUY NHẤT (tiếng Việt súc tích,
   "hook_overlay_text": "1 câu chữ ngắn <= 8 từ để chèn 3 giây đầu video",
   "pinned_comment": "1 câu bình luận ghim dưới bài để kéo inbox/comment",
   "suggested_caption": "Caption đăng Facebook Reels ngắn gọn 2-3 dòng thu hút + CTA + 4 hashtag",
-  "transcript": "Tóm tắt lời thoại chính nghe được trong video (nếu có)"
+  "transcript": "Tóm tắt lời thoại chính nghe được trong video (nếu có)",
+  "has_tiktok_shop_leak": false,
+  "tiktok_shop_leak_detail": "Không thấy nhắc giỏ hàng góc trái TikTok hay lộ tên shop đối thủ / hoặc nêu rõ mốc giây bị dính",
+  "conversion_diagnosis": {
+    "conversion_score": 0,
+    "ready_for_shopee_ads": false,
+    "deal_hook_suggestion": "Câu chữ Deal/Giá ngắn <= 8 từ nên dán lên 3s đầu để kích thích bấm mua Shopee",
+    "cta_fix": "Câu CTA chuẩn để kéo bấm link Shopee hoặc Inbox chốt đơn",
+    "edits_before_ads": ["Việc cần cắt/sửa trước khi chạy Ads (nếu có)"],
+    "campaign_tip": "Gợi ý 1 câu cách cài đặt camp Meta Ads tối ưu (VD: chạy Shopee CPAS Doanh số / Tin nhắn kèm mã giảm giá, tắt Audience Network)"
+  }
 }"""
+
+
+SHOPEE_ADS_STRICT_ADDON = """
+
+=== CHẾ ĐỘ SIẾT CHẶT CHUYỂN ĐỔI RA ĐƠN / KÉO SHOPEE (BẮT BUỘC ÁP DỤNG) ===
+Người dùng sẽ lấy video này đi ĐỐT TIỀN CHẠY QUẢNG CÁO META ADS ĐỂ RA ĐƠN / KÉO KHÁCH SANG SHOPEE.
+Hãy chấm CỰC KỲ KHẮT KHE theo tiêu chuẩn Media Buyer thực chiến (không chấm dễ tính kiểu giải trí/Reels tự nhiên):
+
+1. **SOI GẮT DẤU VẾT TIKTOK SHOP & TÊN SHOP ĐỐI THỦ (`has_tiktok_shop_leak`):**
+   - Nghe kỹ lời thoại và soi chữ trên màn hình: Nếu video có nói hoặc hiện chữ *"giỏ hàng góc trái"*, *"góc trái màu vàng"*, *"TikTok Shop"*, *"ấn vào giỏ hàng"*, *"mua trong giỏ"*, HOẶC lộ rõ tên/ID shop đối thủ trên màn hình -> BẮT BUỘC đặt `has_tiktok_shop_leak: true`, ghi rõ mốc giây bị dính vào `tiktok_shop_leak_detail`, và KHÔNG ĐƯỢC đánh `"ĐẠT CHUẨN"` (chuyển thành `"CẦN CHỈNH SỬA"` + chỉ rõ đoạn cần cắt/tắt tiếng/che chữ trong `edits_before_ads`)!
+2. **ĐIỂM CHUYỂN ĐỔI RA ĐƠN (`conversion_score` 0–100):**
+   - Video chỉ quay đi qua đi lại / nhảy nhạc / khoe dáng chung chung mà KHÔNG chứng minh chất liệu vải, KHÔNG có góc cận form dáng/size thực tế (chiều cao/cân nặng), KHÔNG có lý do/deal hấp dẫn khiến khách phải bấm mua NGAY -> `conversion_score <= 58` và `overall_score <= 68` (`CẦN CHỈNH SỬA` hoặc `KHÔNG ĐẠT`)!
+   - Video chỉ đạt `"ĐẠT CHUẨN"` + `"NÊN CHẠY ADS"` khi: `overall_score >= 76` VÀ `conversion_score >= 72` VÀ `has_tiktok_shop_leak: false` VÀ `has_watermark: false` VÀ `relevance_match: true` VÀ `policy_risks: []` (sạch tuyệt đối chính sách Meta Ads: không hở hang gợi dục, không lộ logo hàng hiệu dễ dính bản quyền, không cam kết quá đà).
+3. **CHẨN ĐOÁN CHUYỂN ĐỔI SHOPEE (`conversion_diagnosis`):**
+   - BẮT BUỘC điền đầy đủ, cực kỳ thực chiến: `deal_hook_suggestion` (câu chữ Deal/Giá dán 3 giây đầu), `cta_fix` (câu kêu gọi bấm link Shopee/Inbox), `edits_before_ads` (1–3 thao tác cần cắt/che/đổi nhạc trước khi lên camp), và `campaign_tip` (nhắc rõ nên chạy Shopee CPAS Doanh số hoặc Tin nhắn + voucher Shopee thay vì Traffic thường, tắt Audience Network)."""
 
 
 def transcribe_audio_groq(
@@ -238,7 +263,13 @@ def _extract_json_block(text: str) -> Dict[str, Any]:
         raise
 
 
-def _normalize_score_result(data: Dict[str, Any], tech_info: Dict[str, Any], model_used: str, transcript: str) -> Dict[str, Any]:
+def _normalize_score_result(
+    data: Dict[str, Any],
+    tech_info: Dict[str, Any],
+    model_used: str,
+    transcript: str,
+    goal: str = "both",
+) -> Dict[str, Any]:
     criteria = data.get("criteria_scores") or []
     if criteria and isinstance(criteria, list):
         calc_total = 0
@@ -259,23 +290,59 @@ def _normalize_score_result(data: Dict[str, Any], tech_info: Dict[str, Any], mod
     has_wm = bool(data.get("has_watermark", False))
     rel_match = bool(data.get("relevance_match", True))
     policy_risks = data.get("policy_risks") or []
+    has_tt_leak = bool(data.get("has_tiktok_shop_leak", False))
+    tt_leak_detail = str(data.get("tiktok_shop_leak_detail") or "").strip()
+
+    # Also auto-detect obvious TikTok Shop phrases in transcript for shopee_ads mode!
+    eff_transcript = (transcript or str(data.get("transcript") or "")).strip()
+    low_tr = eff_transcript.lower()
+    if any(p in low_tr for p in ("giỏ hàng góc trái", "góc trái màu vàng", "góc trái màn hình", "tiktok shop", "bấm vào giỏ hàng")):
+        has_tt_leak = True
+        if not tt_leak_detail or "không" in tt_leak_detail.lower():
+            tt_leak_detail = 'Phát hiện lời thoại nhắc "giỏ hàng góc trái / TikTok Shop" — cần cắt đoạn hoặc tắt tiếng gốc trước khi chạy Facebook kéo Shopee!'
+
+    raw_conv = data.get("conversion_diagnosis") if isinstance(data.get("conversion_diagnosis"), dict) else {}
+    try:
+        conv_score = int(round(float(raw_conv.get("conversion_score", overall))))
+    except Exception:
+        conv_score = overall
+    conv_score = max(0, min(100, conv_score))
+
+    is_shopee_strict = (goal == "shopee_ads")
+    pass_cutoff = 76 if is_shopee_strict else 70
 
     verdict = str(data.get("verdict") or "").upper().strip()
-    # Enforce consistent practical Meta standard: >=70, on-topic, no third-party watermark, no policy risk => ĐẠT CHUẨN!
-    if overall >= 70 and rel_match and not has_wm and len(policy_risks) == 0:
-        verdict = "ĐẠT CHUẨN"
-    elif verdict not in {"ĐẠT CHUẨN", "CẦN CHỈNH SỬA", "KHÔNG ĐẠT"}:
-        if overall >= 70 and rel_match:
-            verdict = "CẦN CHỈNH SỬA"
-        elif overall >= 55:
-            verdict = "CẦN CHỈNH SỬA"
-        else:
+    if is_shopee_strict:
+        # Strict conversion gate for Shopee / Meta Ads: >=76 overall, >=70 conversion, zero TikTok Shop leak, zero watermark, zero policy risk!
+        if overall >= pass_cutoff and conv_score >= 70 and rel_match and not has_wm and not has_tt_leak and len(policy_risks) == 0:
+            verdict = "ĐẠT CHUẨN"
+        elif not rel_match or overall < 58 or conv_score < 52 or len(policy_risks) > 0:
             verdict = "KHÔNG ĐẠT"
-    elif not rel_match or overall < 55:
-        verdict = "KHÔNG ĐẠT"
+        else:
+            verdict = "CẦN CHỈNH SỬA"
+    else:
+        # Practical Meta standard: >=70, on-topic, no third-party watermark, no policy risk => ĐẠT CHUẨN!
+        if overall >= pass_cutoff and rel_match and not has_wm and len(policy_risks) == 0:
+            verdict = "ĐẠT CHUẨN"
+        elif verdict not in {"ĐẠT CHUẨN", "CẦN CHỈNH SỬA", "KHÔNG ĐẠT"}:
+            if overall >= pass_cutoff and rel_match:
+                verdict = "CẦN CHỈNH SỬA"
+            elif overall >= 55:
+                verdict = "CẦN CHỈNH SỬA"
+            else:
+                verdict = "KHÔNG ĐẠT"
+        elif not rel_match or overall < 55:
+            verdict = "KHÔNG ĐẠT"
 
     ads_rec = str(data.get("ads_recommendation") or "").upper().strip()
-    if ads_rec not in {"NÊN CHẠY ADS", "TEST NGÂN SÁCH NHỎ", "KHÔNG NÊN CHẠY ADS"}:
+    if is_shopee_strict:
+        if verdict == "ĐẠT CHUẨN" and overall >= 76 and conv_score >= 72 and not has_tt_leak:
+            ads_rec = "NÊN CHẠY ADS"
+        elif verdict == "CẦN CHỈNH SỬA":
+            ads_rec = "TEST NGÂN SÁCH NHỎ"
+        else:
+            ads_rec = "KHÔNG NÊN CHẠY ADS"
+    elif ads_rec not in {"NÊN CHẠY ADS", "TEST NGÂN SÁCH NHỎ", "KHÔNG NÊN CHẠY ADS"}:
         if verdict == "ĐẠT CHUẨN" and overall >= 76:
             ads_rec = "NÊN CHẠY ADS"
         elif verdict != "KHÔNG ĐẠT":
@@ -283,27 +350,45 @@ def _normalize_score_result(data: Dict[str, Any], tech_info: Dict[str, Any], mod
         else:
             ads_rec = "KHÔNG NÊN CHẠY ADS"
 
+    ready_shopee = bool(verdict == "ĐẠT CHUẨN" and not has_tt_leak and not has_wm and len(policy_risks) == 0 and conv_score >= 70)
+    edits_before = [str(x).strip() for x in (raw_conv.get("edits_before_ads") or []) if str(x).strip()][:4]
+    if has_tt_leak and not any("giỏ hàng" in e.lower() or "tiktok" in e.lower() for e in edits_before):
+        edits_before.insert(0, "Cắt bỏ hoặc tắt tiếng đoạn nhắc 'giỏ hàng góc trái / TikTok Shop' và lồng voice/chữ kêu gọi bấm link Shopee.")
+
+    conv_diag = {
+        "conversion_score": conv_score,
+        "ready_for_shopee_ads": ready_shopee,
+        "deal_hook_suggestion": str(raw_conv.get("deal_hook_suggestion") or data.get("hook_overlay_text") or "").strip(),
+        "cta_fix": str(raw_conv.get("cta_fix") or "").strip(),
+        "edits_before_ads": edits_before,
+        "campaign_tip": str(raw_conv.get("campaign_tip") or "").strip(),
+    }
+
     return {
         "mode": "meta_llama_ai",
         "model_used": model_used,
+        "goal_used": goal,
         "overall_score": overall,
         "verdict": verdict,
-        "pass_meta_test_loop": bool(data.get("pass_meta_test_loop", overall >= 70)),
+        "pass_meta_test_loop": bool(data.get("pass_meta_test_loop", overall >= pass_cutoff)),
         "meta_test_loop_reason": data.get("meta_test_loop_reason") or "",
         "ads_recommendation": ads_rec,
         "ads_reason": data.get("ads_reason") or "",
-        "relevance_match": bool(data.get("relevance_match", True)),
-        "has_watermark": bool(data.get("has_watermark", False)),
+        "relevance_match": rel_match,
+        "has_watermark": has_wm,
         "watermark_detail": data.get("watermark_detail") or "Chưa phát hiện watermark rõ ràng",
+        "has_tiktok_shop_leak": has_tt_leak,
+        "tiktok_shop_leak_detail": tt_leak_detail,
+        "conversion_diagnosis": conv_diag,
         "criteria_scores": criteria,
         "timeline_notes": data.get("timeline_notes") or [],
-        "policy_risks": data.get("policy_risks") or [],
+        "policy_risks": policy_risks,
         "strengths": data.get("strengths") or [],
         "improvements": data.get("improvements") or [],
         "hook_overlay_text": data.get("hook_overlay_text") or "",
         "pinned_comment": data.get("pinned_comment") or "",
         "suggested_caption": data.get("suggested_caption") or "",
-        "transcript": transcript or (data.get("transcript") or ""),
+        "transcript": eff_transcript,
     }
 
 
@@ -384,6 +469,8 @@ def _score_video_with_gemini(
     model_id: str,
     transcript: str,
     youtube_url: str = "",
+    goal: str = "both",
+    sys_prompt: str = SYSTEM_PROMPT,
 ) -> Dict[str, Any]:
     """Call Google Gemini Interactions API (google-genai) with native MP4 OR direct YouTube URI!"""
     from google import genai
@@ -442,7 +529,7 @@ def _score_video_with_gemini(
         try:
             interaction = client.interactions.create(
                 model=chosen_model,
-                system_instruction=SYSTEM_PROMPT,
+                system_instruction=sys_prompt,
                 input=input_blocks,
                 generation_config={"thinking_level": "minimal"},
                 store=False,
@@ -457,7 +544,7 @@ def _score_video_with_gemini(
                 label_model = f"{chosen_model} (Video gốc)"
             else:
                 label_model = chosen_model
-            return _normalize_score_result(parsed, tech_info, label_model, transcript)
+            return _normalize_score_result(parsed, tech_info, label_model, transcript, goal=goal)
         except Exception as exc:
             last_err = exc
             err_s = str(exc)
@@ -495,7 +582,9 @@ def score_video_with_meta_ai(
         "both": "Cả 2: Vượt vòng test phân phối tự nhiên Meta Reels VÀ chạy quảng cáo Meta Ads bán hàng",
         "reels": "Tối ưu vượt vòng test phân phối tự nhiên (Organic Facebook/Instagram Reels)",
         "ads": "Tối ưu chạy quảng cáo Meta Ads ra đơn/nhắn tin và an toàn chính sách Ads",
+        "shopee_ads": "SIẾT CHẶT CHUYỂN ĐỔI RA ĐƠN / KÉO SHOPEE (chỉ đạt khi thật sự có lực chốt đơn, không dính 'giỏ hàng góc trái / TikTok Shop', sạch chính sách Meta Ads)",
     }
+    sys_prompt = (SYSTEM_PROMPT + SHOPEE_ADS_STRICT_ADDON) if goal == "shopee_ads" else SYSTEM_PROMPT
 
     caption_to_check = custom_caption.strip() or (video_meta.get("description") or "").strip()[:350] or "(Chưa có caption)"
     tech_summary = "\n".join(
@@ -531,6 +620,8 @@ def score_video_with_meta_ai(
             model_id=chosen_model,
             transcript=transcript,
             youtube_url=youtube_url,
+            goal=goal,
+            sys_prompt=sys_prompt,
         )
 
     base_url = (custom_base_url.strip() if provider == "custom" else preset["base_url"]).rstrip("/")
@@ -559,7 +650,7 @@ def score_video_with_meta_ai(
         "temperature": 0.15,
         "max_tokens": 950 if is_groq else 2200,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": content_parts},
         ],
     }
@@ -627,7 +718,7 @@ def score_video_with_meta_ai(
             raise RuntimeError("API không trả về nội dung phản hồi.")
         text_out = choices[0].get("message", {}).get("content", "")
         parsed = _extract_json_block(text_out)
-        return _normalize_score_result(parsed, tech_info, chosen_model, transcript)
+        return _normalize_score_result(parsed, tech_info, chosen_model, transcript, goal=goal)
 
 
 CONTENT_SYSTEM_PROMPT = """Bạn là Chuyên gia Viết Content Facebook Reels & Meta Ads thực chiến tại Việt Nam (phong cách chuẩn Meta AI — tự nhiên, dễ chuyển đổi, 100% sạch chính sách quảng cáo Meta).
