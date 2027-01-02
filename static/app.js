@@ -553,6 +553,7 @@ function renderResultsList() {
                 <span class="badge badge-${tone}">${tone === 'pass' ? '✅' : (tone === 'warn' ? '⚠️' : '❌')} ${esc(sc.verdict)}</span>
                 <span class="badge badge-${adsTone}">📣 ${esc(sc.ads_recommendation)}</span>
                 ${sc.has_watermark ? '<span class="badge badge-fail">🚫 Phát hiện Watermark</span>' : ''}
+                ${sc.has_tiktok_shop_leak ? '<span class="badge badge-fail">🛒 Dính "giỏ hàng TikTok" / Shop khác</span>' : ''}
               </div>
               <div class="score-circle sc-${tone}">
                 <span class="num">${esc(sc.overall_score)}</span>
@@ -571,6 +572,37 @@ function renderResultsList() {
             <div>${esc(sc.meta_test_loop_reason)}</div>
             ${sc.ads_reason ? `<div style="margin-top:6px;color:#cbd5e1"><strong>Quảng cáo Meta Ads:</strong> ${esc(sc.ads_reason)}</div>` : ''}
           </div>
+
+          ${(sc.conversion_diagnosis && (sc.goal_used === 'shopee_ads' || sc.has_tiktok_shop_leak || sc.conversion_diagnosis.campaign_tip || sc.conversion_diagnosis.cta_fix)) ? `
+            <div class="conversion-box ${sc.has_tiktok_shop_leak ? 'leak' : (sc.conversion_diagnosis.ready_for_shopee_ads ? 'ready' : '')}">
+              <div class="conversion-head">
+                <span>🛒 Chẩn đoán Chuyển Đổi Ra Đơn / Kéo Shopee</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <span class="badge ${sc.conversion_diagnosis.conversion_score >= 72 ? 'badge-pass' : (sc.conversion_diagnosis.conversion_score >= 58 ? 'badge-warn' : 'badge-fail')}">
+                    Lực chốt đơn: ${esc(sc.conversion_diagnosis.conversion_score)}/100
+                  </span>
+                  <span class="badge ${sc.conversion_diagnosis.ready_for_shopee_ads ? 'badge-pass' : 'badge-warn'}">
+                    ${sc.conversion_diagnosis.ready_for_shopee_ads ? '✅ Sẵn sàng lên camp' : '⚠️ Cần sửa trước khi chạy Ads'}
+                  </span>
+                </div>
+              </div>
+              ${sc.has_tiktok_shop_leak ? `<div style="color:#fca5a5;margin-bottom:6px;"><strong>🚨 Cảnh báo dính TikTok Shop / Shop đối thủ:</strong> ${esc(sc.tiktok_shop_leak_detail || 'Có nhắc giỏ hàng góc trái hoặc lộ tên shop khác!')}</div>` : ''}
+              ${sc.conversion_diagnosis.deal_hook_suggestion ? `
+                <div class="hook-row" style="margin-bottom:6px;">
+                  <span><strong>⚡ Chữ Deal dán 3 giây đầu:</strong> ${esc(sc.conversion_diagnosis.deal_hook_suggestion)}</span>
+                  <button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(sc.conversion_diagnosis.deal_hook_suggestion)})'>📋 Copy</button>
+                </div>` : ''}
+              ${sc.conversion_diagnosis.cta_fix ? `
+                <div class="hook-row" style="margin-bottom:6px;">
+                  <span><strong>📣 CTA kéo Shopee chuẩn:</strong> ${esc(sc.conversion_diagnosis.cta_fix)}</span>
+                  <button class="btn btn-outline btn-sm" onclick='copyText(${JSON.stringify(sc.conversion_diagnosis.cta_fix)})'>📋 Copy</button>
+                </div>` : ''}
+              ${(sc.conversion_diagnosis.edits_before_ads || []).length ? `
+                <div style="margin-top:5px;"><strong>✂️ Cần chỉnh trước khi đốt tiền Ads:</strong>
+                  <ul>${sc.conversion_diagnosis.edits_before_ads.map(e => `<li>${esc(e)}</li>`).join('')}</ul>
+                </div>` : ''}
+              ${sc.conversion_diagnosis.campaign_tip ? `<div style="margin-top:6px;color:#93c5fd;"><strong>🎯 Gợi ý lên Camp:</strong> ${esc(sc.conversion_diagnosis.campaign_tip)}</div>` : ''}
+            </div>` : ''}
 
           <div class="criteria-grid">${criteriaHtml}</div>
 

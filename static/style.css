@@ -1394,3 +1394,36 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Shopee / Meta Ads Strict Conversion Diagnosis Card */
+.conversion-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.09), rgba(16, 185, 129, 0.08));
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  font-size: 12.8px;
+  line-height: 1.5;
+}
+.conversion-box.ready {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.conversion-box.leak {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.08);
+}
+.conversion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 800;
+  color: #fde68a;
+  margin-bottom: 7px;
+}
+.conversion-box ul {
+  margin: 5px 0 0;
+  padding-left: 18px;
+  color: #e2e8f0;
+}
