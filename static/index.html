@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sếp Hải — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
-  <link rel="stylesheet" href="/static/style.css?v=132" />
+  <link rel="stylesheet" href="/static/style.css?v=133" />
 </head>
 <body>
   <div class="bg-glow bg-glow-1"></div>
@@ -482,6 +482,14 @@
             </div>
             <div class="hint-text" style="margin-top:6px;">💡 Mẹo: Bấm vào chữ/nhãn Sale/Logo ngay trên ảnh để chọn và <strong>kéo thả di chuyển</strong> vị trí tự do.</div>
 
+            <!-- 6-PHOTO REAL HD LOOKBOOK SWITCHER GALLERY -->
+            <div id="trendGalleryBox" class="trend-gallery-box hidden">
+              <div style="font-size:12.5px;font-weight:700;color:#93c5fd;margin-bottom:7px;">
+                🖼️ Chọn nhanh trong các ảnh Lookbook HD người mẫu thật (bấm là đổi ảnh ngay, giữ nguyên chữ Canva):
+              </div>
+              <div id="trendGalleryStrip" class="trend-gallery-strip"></div>
+            </div>
+
             <!-- AI Analysis Result Card -->
             <div id="aiImagePlanBox" class="meta-callout pass hidden" style="margin-top:12px;">
               <div class="meta-callout-title">
@@ -554,26 +562,26 @@
                 </div>
               </div>
 
-              <!-- PART B: FREE AI GENERATIVE TREND PHOTO (FLUX AI + CANVA OVERLAYS) -->
+              <!-- PART B: REAL HD LOOKBOOK GALLERY + OPTIONAL PAID GEMINI IMAGE -->
               <div class="trend-img-section mt-12" style="border-color:rgba(99,102,241,0.4);">
                 <div style="font-size:12.8px;font-weight:800;color:#93c5fd;margin-bottom:6px;">
-                  🪄 Kiểu 2 — AI Tự Vẽ Ảnh Thời Trang Xu Hướng Mới (Miễn phí 100% · Flux AI)
+                  🖼️ Kiểu 2 — Tạo nhanh bộ 6 ảnh Lookbook HD Người Mẫu Thật + Chữ Ads Canva (0đ)
                 </div>
                 <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
                   <label class="checkbox-row" style="font-size:12px;">
                     <input id="trImgAddOverlays" type="checkbox" checked />
-                    <span>Tự chèn chữ Hook &amp; nhãn giá Canva lên ảnh</span>
+                    <span>Tự đặt chữ Hook &amp; giá ở vùng an toàn (không che mặt)</span>
                   </label>
                   <label class="checkbox-row" style="font-size:12px;">
                     <input id="trImgUseGeminiPaid" type="checkbox" />
-                    <span>Dùng Gemini Image (nếu có Key trả phí)</span>
+                    <span>Vẽ ảnh AI mới bằng Gemini Image (cần Key trả phí)</span>
                   </label>
                 </div>
                 <button id="btnGenTrendImg" class="btn btn-primary" style="width:100%;" onclick="imgStudioGenerateTrendPhoto()">
-                  🪄 AI Vẽ Ảnh Thời Trang Xu Hướng Mới Ngay (Miễn phí)
+                  ✨ Tìm 6 Ảnh Mẫu Lookbook HD &amp; Tự Thiết Kế Ảnh Ads Ngay
                 </button>
                 <div class="hint-text" style="margin-top:6px;">
-                  💡 Vẽ xong ảnh tự nạp lên bàn Canva bên trái để sếp kéo sửa chữ, chèn Logo shop và tải PNG/JPG nét cao!
+                  💡 Lấy 6 ảnh mẫu người thật sắc nét (không bị lỗi mặt ma của AI miễn phí), tự gắn khung &amp; chữ vùng dưới không che mặt — bấm đổi qua lại 6 ảnh trong 0.1 giây!
                 </div>
               </div>
             </div>
@@ -927,7 +935,7 @@
   </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=132"></script>
-  <script src="/static/image_studio.js?v=132"></script>
+  <script src="/static/app.js?v=133"></script>
+  <script src="/static/image_studio.js?v=133"></script>
 </body>
 </html>

@@ -309,11 +309,21 @@ function imgStudioRender(forExport = false) {
         ctx.fillStyle = gBot;
         ctx.fillRect(0, ch * 0.74, cw, ch * 0.26);
       } else if (imgStudio.frameStyle === 'lookbook_border') {
+        const gBot = ctx.createLinearGradient(0, ch * 0.68, 0, ch);
+        gBot.addColorStop(0, 'rgba(15, 23, 42, 0)');
+        gBot.addColorStop(1, 'rgba(15, 23, 42, 0.78)');
+        ctx.fillStyle = gBot;
+        ctx.fillRect(0, ch * 0.68, cw, ch * 0.32);
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
         ctx.lineWidth = Math.max(3, cw * 0.005);
         const pad = Math.round(cw * 0.032);
         ctx.strokeRect(pad, pad, cw - pad * 2, ch - pad * 2);
       } else if (imgStudio.frameStyle === 'kids_soft') {
+        const gBot = ctx.createLinearGradient(0, ch * 0.70, 0, ch);
+        gBot.addColorStop(0, 'rgba(15, 23, 42, 0)');
+        gBot.addColorStop(1, 'rgba(15, 23, 42, 0.70)');
+        ctx.fillStyle = gBot;
+        ctx.fillRect(0, ch * 0.70, cw, ch * 0.30);
         ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
         ctx.lineWidth = Math.max(6, cw * 0.011);
         const pad = Math.round(cw * 0.02);
@@ -324,17 +334,19 @@ function imgStudioRender(forExport = false) {
       ctx.restore();
     }
 
-    // 5. Render Canva layers (Text, Sale Badges, Logo)
+    // 5. Render Canva layers (Text, Sale Badges, Logo) — strictly clamped inside canvas so NOTHING ever clips off edges!
     for (const ly of imgStudio.layers) {
-      const lx = (ly.x_pct / 100) * cw;
-      const lyY = (ly.y_pct / 100) * ch;
+      let lx = (ly.x_pct / 100) * cw;
+      let lyY = (ly.y_pct / 100) * ch;
       ctx.save();
-      ctx.translate(lx, lyY);
-      ctx.rotate(((ly.rotation || 0) * Math.PI) / 180);
 
       if (ly.kind === 'logo' && ly.imgEl) {
         const lw = ly.logoWidth || 140;
         const lh = lw * (ly.imgEl.height / ly.imgEl.width);
+        lx = Math.max(lw / 2 + 12, Math.min(cw - lw / 2 - 12, lx));
+        lyY = Math.max(lh / 2 + 12, Math.min(ch - lh / 2 - 12, lyY));
+        ctx.translate(lx, lyY);
+        ctx.rotate(((ly.rotation || 0) * Math.PI) / 180);
         ctx.globalAlpha = (ly.opacity ?? 100) / 100;
         ctx.drawImage(ly.imgEl, -lw / 2, -lh / 2, lw, lh);
         ly._box = { w: lw, h: lh };
@@ -345,10 +357,15 @@ function imgStudioRender(forExport = false) {
         ctx.textBaseline = 'middle';
         const metrics = ctx.measureText(ly.text || '');
         const padX = ly.kind === 'badge' ? fSize * 0.65 : fSize * 0.35;
-        const padY = ly.kind === 'badge' ? fSize * 0.38 : fSize * 0.22;
-        const bw = metrics.width + padX * 2;
+        const padY = ly.kind === 'badge' ? fSize * 0.36 : fSize * 0.22;
+        const bw = Math.min(cw - 28, metrics.width + padX * 2);
         const bh = fSize + padY * 2;
+        lx = Math.max(bw / 2 + 14, Math.min(cw - bw / 2 - 14, lx));
+        lyY = Math.max(bh / 2 + 14, Math.min(ch - bh / 2 - 14, lyY));
         ly._box = { w: bw, h: bh };
+
+        ctx.translate(lx, lyY);
+        ctx.rotate(((ly.rotation || 0) * Math.PI) / 180);
 
         if (ly.bg_color && ly.bg_color !== 'transparent') {
           ctx.fillStyle = ly.bg_color;
@@ -357,13 +374,12 @@ function imgStudioRender(forExport = false) {
           ctx.roundRect(-bw / 2, -bh / 2, bw, bh, r);
           ctx.fill();
         } else {
-          // Subtle drop shadow for legibility when background is transparent
-          ctx.shadowColor = 'rgba(0,0,0,0.75)';
-          ctx.shadowBlur = 10;
+          ctx.shadowColor = 'rgba(0,0,0,0.88)';
+          ctx.shadowBlur = 12;
           ctx.shadowOffsetY = 3;
         }
         ctx.fillStyle = ly.color || '#FFFFFF';
-        ctx.fillText(ly.text || '', 0, 1);
+        ctx.fillText(ly.text || '', 0, 1, cw - 44);
       }
 
       // Draw selection dashed frame (only in editor, never in downloaded image!)
@@ -747,6 +763,29 @@ function imgStudioApplyTrendTemplate(tplKey) {
   showToast('✨ Đã áp khung Ảnh Ads Xu Hướng lên ảnh thật! Bấm vào từng chữ để kéo thả hoặc sửa lại.');
 }
 
+let _trendGalleryCache = [];
+
+async function imgStudioSelectGalleryPhoto(idx) {
+  const item = _trendGalleryCache[idx];
+  if (!item || !item.data_url) return;
+  try {
+    const blobResp = await fetch(item.data_url);
+    const blob = await blobResp.blob();
+    imgStudio.originalFile = new File([blob], `lookbook-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' });
+    await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => { imgStudio.baseImage = im; resolve(); };
+      im.onerror = reject;
+      im.src = item.data_url;
+    });
+    document.querySelectorAll('.trend-gal-thumb').forEach((el, i) => el.classList.toggle('active', i === idx));
+    imgStudioRender();
+    showToast(`🖼️ Đã đổi sang ảnh mẫu #${idx + 1} (${item.source})!`);
+  } catch (e) {
+    showToast('❌ Không đổi được ảnh này.');
+  }
+}
+
 async function imgStudioGenerateTrendPhoto() {
   const topic = (document.getElementById('trImgTopic')?.value || '').trim();
   if (!topic) {
@@ -756,7 +795,7 @@ async function imgStudioGenerateTrendPhoto() {
   }
   const btn = document.getElementById('btnGenTrendImg');
   btn.disabled = true;
-  btn.textContent = '🪄 AI đang thiết kế & vẽ ảnh xu hướng (~8 giây)...';
+  btn.textContent = '✨ Đang tải 6 ảnh Lookbook HD người thật & thiết kế chữ Ads...';
 
   try {
     const payload = {
@@ -776,7 +815,24 @@ async function imgStudioGenerateTrendPhoto() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Không tạo được ảnh xu hướng');
 
-    // Load generated image onto Canva canvas & also synthesize a Blob File so Voice AI Edit works on it too!
+    // Populate 6-photo HD gallery switcher
+    _trendGalleryCache = Array.isArray(data.gallery) ? data.gallery : [];
+    const galBox = document.getElementById('trendGalleryBox');
+    const galStrip = document.getElementById('trendGalleryStrip');
+    if (galBox && galStrip) {
+      if (_trendGalleryCache.length > 1) {
+        galBox.classList.remove('hidden');
+        galStrip.innerHTML = _trendGalleryCache.map((g, i) => `
+          <div class="trend-gal-thumb ${i === 0 ? 'active' : ''}" onclick="imgStudioSelectGalleryPhoto(${i})" title="${esc(g.title || '')}">
+            <img src="${g.data_url}" alt="Mẫu ${i + 1}" />
+            <span>#${i + 1} ${esc(g.source || '')}</span>
+          </div>
+        `).join('');
+      } else {
+        galBox.classList.add('hidden');
+      }
+    }
+
     const blobResp = await fetch(data.image_data_url);
     const blob = await blobResp.blob();
     imgStudio.originalFile = new File([blob], `trend-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' });
@@ -814,7 +870,6 @@ async function imgStudioGenerateTrendPhoto() {
     imgStudioSyncInspector();
     imgStudioRender();
 
-    // Show analysis box
     const planBox = document.getElementById('aiImagePlanBox');
     if (planBox) {
       planBox.classList.remove('hidden');
@@ -822,16 +877,16 @@ async function imgStudioGenerateTrendPhoto() {
       document.getElementById('aiImageAnalysisText').textContent = data.analysis || '';
       const actions = [];
       if (data.caption_tip) actions.push(`✍️ Gợi ý caption đăng kèm: ${data.caption_tip}`);
-      actions.push(`📐 Đã tạo ảnh chuẩn ${data.aspect_ratio} (${data.width}×${data.height}px) — kéo sửa chữ hoặc thêm Logo rồi bấm Tải PNG/JPG!`);
+      actions.push(`📐 Đã đặt chữ ở vùng an toàn phía dưới (không che mặt mẫu) — bấm đổi giữa ${_trendGalleryCache.length || 1} ảnh mẫu ngay bên dưới khung ảnh!`);
       document.getElementById('aiImageActionsList').innerHTML = actions.map(a => `<li>${esc(a)}</li>`).join('');
       document.getElementById('aiImageGenNote').textContent = data.generative_note || '';
     }
-    showToast(`🪄 Đã vẽ xong ảnh xu hướng bằng ${data.engine_used}!`);
+    showToast(`✨ Đã tải xong ${_trendGalleryCache.length || 1} ảnh Lookbook HD người mẫu thật!`);
   } catch (err) {
     showToast(`❌ ${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = '🪄 AI Vẽ Ảnh Thời Trang Xu Hướng Mới Ngay (Miễn phí)';
+    btn.textContent = '✨ Tìm 6 Ảnh Mẫu Lookbook HD & Tự Thiết Kế Ảnh Ads Ngay';
   }
 }
 
