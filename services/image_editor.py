@@ -5,6 +5,8 @@ import random
 import re
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -66,14 +68,13 @@ TREND_IMAGE_STYLES: Dict[str, Dict[str, Any]] = {
 
 TREND_GEN_SYSTEM_PROMPT = """Bạn là Giám đốc Nghệ thuật (Art Director) Thời trang & Chuyên gia Thiết kế Ảnh Quảng cáo Meta Ads / TikTok tại Việt Nam.
 
-Nhiệm vụ: Từ tên sản phẩm/trend thời trang tiếng Việt, phong cách ảnh xu hướng, giá bán & ghi chú của shop, hãy trả về kế hoạch tạo ảnh xu hướng cực kỳ thu hút:
-1. `prompt_en`: Mô tả nhiếp ảnh bằng TIẾNG ANH cực chi tiết để AI vẽ ra 1 bức ảnh thời trang đẹp như chụp tạp chí/studio cho thị trường Việt Nam.
-   - QUAN TRỌNG: Phải nêu rõ `"Vietnamese fashion model"` (hoặc `"flatlay product studio photography"` nếu là đồ lót/phụ kiện nhạy cảm), ánh sáng đẹp, độ nét cao, nền sạch, **VÀ ghi rõ `"no text, no watermark, no letters, clean composition"`** để ảnh AI không bị dính chữ lỗi (vì chữ tiếng Việt chuẩn sẽ được chèn sắc nét bằng lớp Canva).
+Nhiệm vụ: Từ tên sản phẩm/trend thời trang tiếng Việt, năm hiện tại, phong cách ảnh xu hướng, giá bán & ghi chú của shop, hãy trả về kế hoạch thiết kế ảnh xu hướng cực kỳ thu hút:
+1. `prompt_en`: Mô tả nhiếp ảnh bằng TIẾNG ANH cực chi tiết (dùng khi người dùng bật chế độ vẽ ảnh AI trả phí). Ghi rõ `"photorealistic Vietnamese fashion model, DSLR 85mm lens, natural skin texture, no text, no watermark"`.
 2. `analysis`: 2 câu tiếng Việt ngắn gọn giải thích vì sao phong cách ảnh này bắt đúng trend & dễ dừng ngón tay trên Facebook/TikTok.
-3. `layers`: Đúng 2 đến 3 lớp chữ Canva tiếng Việt (ngắn gọn, sắc nét, đặt ở vùng trên `y_pct: 12-16` hoặc dưới `y_pct: 84-90` để không che sản phẩm ở giữa):
-   - Layer 1 (`kind: "text"`): Tiêu đề Hook viết HOA ngắn gọn <= 6 từ (VD: `"ÁO DÀI TẾT CÁCH TÂN"`).
-   - Layer 2 (`kind: "badge"`): Nhãn Giá / Ưu đãi nổi bật (VD: `"🔥 CHỈ 490K · FREESHIP"` hoặc `"🔥 HOT TREND 2027"`).
-   - Layer 3 (`kind: "badge"`, tùy chọn): Nút CTA nhỏ góc dưới (VD: `"💬 INBOX TƯ VẤN SIZE"`).
+3. `layers`: Đúng **2 lớp** chữ Canva tiếng Việt sắc nét, đặt GỌN Ở VÙNG DƯỚI AN TOÀN để **TUYỆT ĐỐI KHÔNG CHE KHUÔN MẶT VÀ FORM ÁO/VÁY CỦA NGƯỜI MẪU**:
+   - Layer 1 (`kind: "text"`): Tiêu đề Hook viết HOA ngắn gọn <= 5 từ (VD: `"ÁO DÀI TẾT CÁCH TÂN"`), đặt ở **`x_pct: 50, y_pct: 79, font_size: 40, bg_color: "transparent"`** (chữ nổi sắc nét trên nền dải tối phía dưới, không che mặt!).
+   - Layer 2 (`kind: "badge"`): Nhãn Giá / Ưu đãi nổi bật (VD: `"🔥 590K · TẶNG QUẦN LỤA"` hoặc `"🔥 HOT TREND {YEAR}"`), đặt ở **`x_pct: 50, y_pct: 90, font_size: 27`** (KHÔNG đặt quá `91` để tránh sát mép dưới!).
+   - TUYỆT ĐỐI KHÔNG ghi năm cũ (như 2024, 2025, 2026) — chỉ dùng đúng năm hiện tại được cung cấp!
 4. `caption_tip`: 1 câu gợi ý caption ngắn đăng kèm bức ảnh này.
 
 CHỈ TRẢ VỀ 1 OBJECT JSON HỢP LỆ DUY NHẤT:
@@ -82,8 +83,8 @@ CHỈ TRẢ VỀ 1 OBJECT JSON HỢP LỆ DUY NHẤT:
   "analysis": "2 câu tiếng Việt giải thích sức hút của ảnh xu hướng này",
   "caption_tip": "1 câu caption ngắn gợi ý đăng kèm ảnh",
   "layers": [
-    {"kind": "text", "text": "TIÊU ĐỀ HOOK", "x_pct": 50, "y_pct": 12, "font_size": 44, "color": "#FFFFFF", "bg_color": "#0F172A", "bold": true, "rotation": 0},
-    {"kind": "badge", "text": "🔥 HOT TREND", "x_pct": 74, "y_pct": 86, "font_size": 28, "color": "#FFFFFF", "bg_color": "#EF4444", "bold": true, "rotation": -3}
+    {"kind": "text", "text": "TIÊU ĐỀ HOOK", "x_pct": 50, "y_pct": 79, "font_size": 40, "color": "#FFFFFF", "bg_color": "transparent", "bold": true, "rotation": 0},
+    {"kind": "badge", "text": "🔥 HOT TREND", "x_pct": 50, "y_pct": 90, "font_size": 27, "color": "#FFFFFF", "bg_color": "#DC2626", "bold": true, "rotation": 0}
   ]
 }"""
 
@@ -394,82 +395,83 @@ def _try_gemini_text_to_image(prompt_en: str, api_key: str) -> Optional[str]:
     return None
 
 
-def _fetch_serper_lookbook_fallback(topic: str, serper_key: str) -> Optional[Tuple[str, str]]:
-    """Fast 0.4s fallback: fetch a clean high-res Vietnamese fashion lookbook photo via Serper Images."""
+def _fetch_serper_lookbook_gallery(topic: str, style_key: str, serper_key: str, max_photos: int = 6) -> List[Dict[str, Any]]:
+    """Fetch up to 6 crisp, real Vietnamese fashion lookbook HD photos (converted to base64 data URLs so Canvas export has 0 CORS issues!)."""
     if not serper_key.strip():
-        return None
+        return []
+    style_hint = {
+        "tet_luxury": "chụp ảnh tết đẹp lookbook",
+        "korean_winter": "lookbook hàn quốc đẹp",
+        "flash_sale_ads": "mẫu mới thời trang đẹp",
+        "studio_minimal": "lookbook studio sang trọng",
+        "kids_cute": "thời trang trẻ em lookbook đẹp",
+        "streetwear_viral": "outfit streetwear đẹp",
+    }.get(style_key, "lookbook thời trang đẹp")
+
+    raw_candidates: List[Dict[str, Any]] = []
     try:
-        with httpx.Client(timeout=12.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        with httpx.Client(timeout=10.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
             r = client.post(
                 "https://google.serper.dev/images",
                 headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"},
-                json={"q": f"{topic} lookbook thời trang đẹp", "gl": "vn", "hl": "vi"},
+                json={"q": f"{topic} {style_hint}", "gl": "vn", "hl": "vi"},
             )
             if r.status_code != 200:
-                return None
+                return []
             imgs = r.json().get("images") or []
-            # Prefer vertical/square high-res photos (>= 600px)
-            imgs.sort(key=lambda x: int(x.get("imageWidth") or 0) * int(x.get("imageHeight") or 0), reverse=True)
-            for im in imgs[:6]:
-                u = (im.get("imageUrl") or "").strip()
-                if not u.startswith("http"):
-                    continue
-                try:
-                    ir = client.get(u, timeout=10.0)
-                    ct = (ir.headers.get("content-type") or "").lower()
-                    if ir.status_code == 200 and ct.startswith("image/") and len(ir.content) > 15_000:
-                        mime = ct.split(";")[0].strip()
-                        b64 = base64.b64encode(ir.content).decode("ascii")
-                        return f"data:{mime};base64,{b64}", "Ảnh Lookbook HD VN (Dự phòng khi AI chờ 45s)"
-                except Exception:
-                    continue
+            # Prioritize crisp portrait/square fashion photos (>= 600px) from clean fashion CDNs
+            def _score_img(im: Dict[str, Any]) -> Tuple[int, int]:
+                w = int(im.get("imageWidth") or 0)
+                h = int(im.get("imageHeight") or 0)
+                if w < 500 or h < 500:
+                    return (0, w * h)
+                is_portrait_or_sq = 1 if (h >= w * 0.85) else 0
+                return (1 + is_portrait_or_sq, min(w * h, 2_500_000))
+
+            imgs.sort(key=_score_img, reverse=True)
+            raw_candidates = imgs[:12]
     except Exception:
-        return None
-    return None
+        return []
 
+    def _download_one(im: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        u = (im.get("imageUrl") or "").strip()
+        if not u.startswith("http"):
+            return None
+        try:
+            with httpx.Client(timeout=8.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as c:
+                ir = c.get(u)
+                ct = (ir.headers.get("content-type") or "").lower()
+                if ir.status_code != 200 or not ct.startswith("image/") or len(ir.content) < 18_000:
+                    return None
+                # Re-encode cleanly via Pillow to JPEG (max 1080px) so every photo is lightweight, sharp & valid!
+                with Image.open(io.BytesIO(ir.content)) as pil_im:
+                    pil_im = ImageOps.exif_transpose(pil_im).convert("RGB")
+                    if pil_im.width < 420 or pil_im.height < 420:
+                        return None
+                    pil_im.thumbnail((1080, 1350), Image.Resampling.LANCZOS)
+                    buf = io.BytesIO()
+                    pil_im.save(buf, format="JPEG", quality=88, optimize=True)
+                    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                    return {
+                        "data_url": f"data:image/jpeg;base64,{b64}",
+                        "source": (im.get("source") or "Lookbook VN").strip(),
+                        "title": (im.get("title") or topic).strip()[:80],
+                        "width": pil_im.width,
+                        "height": pil_im.height,
+                    }
+        except Exception:
+            return None
 
-def _generate_image_free_pollinations(
-    prompt_en: str,
-    width: int,
-    height: int,
-    seed: int,
-    topic_fallback: str = "",
-    serper_key: str = "",
-) -> Tuple[str, str, str]:
-    """100% Free Flux AI image generation with smart 45s rate-limit retry + Serper HD Lookbook fallback."""
-    clean_p = re.sub(r"\s+", " ", (prompt_en or "").strip())[:480]
-    enc = urllib.parse.quote(clean_p)
-    url_flux = f"https://image.pollinations.ai/prompt/{enc}?width={width}&height={height}&nologo=true&model=flux&seed={seed}"
-    last_err = ""
-    with httpx.Client(timeout=45.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
-        for attempt in range(2):
-            try:
-                r = client.get(url_flux)
-                ct = (r.headers.get("content-type") or "").lower()
-                if r.status_code == 200 and ct.startswith("image/") and len(r.content) > 8000:
-                    mime = ct.split(";")[0].strip()
-                    b64 = base64.b64encode(r.content).decode("ascii")
-                    return f"data:{mime};base64,{b64}", "Flux AI (Miễn phí)", ""
-                # Handle Pollinations 45-second free cooldown gracefully
-                if r.status_code == 402 and attempt == 0:
-                    m_wait = re.search(r"Retry after (\d+)s", r.text or "", re.IGNORECASE)
-                    wait_s = int(m_wait.group(1)) if m_wait else 0
-                    if 0 < wait_s <= 22:
-                        time.sleep(wait_s + 1.5)
-                        continue
-                last_err = f"HTTP {r.status_code}"
-                break
-            except Exception as exc:
-                last_err = str(exc)
-                break
-
-    # Automatic clean fallback to Serper HD Vietnamese fashion lookbook if Flux free cooldown (>22s) hit!
-    fb = _fetch_serper_lookbook_fallback(topic_fallback, serper_key)
-    if fb:
-        note = "ℹ️ Cổng vẽ Flux AI miễn phí cho phép 1 ảnh/45 giây — hệ thống đã tự lấy ảnh Lookbook HD chuẩn Việt Nam và gắn sẵn bộ chữ Canva cho sếp!"
-        return fb[0], fb[1], note
-
-    raise RuntimeError(f"Cổng vẽ ảnh miễn phí cần giãn cách 45 giây giữa 2 lần bấm ({last_err}). Sếp chờ vài giây rồi bấm lại nhé!")
+    gallery: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs = [ex.submit(_download_one, im) for im in raw_candidates]
+        for fut in as_completed(futs):
+            res = fut.result()
+            if res:
+                gallery.append(res)
+                if len(gallery) >= max_photos:
+                    break
+    return gallery
 
 
 def generate_trend_image(
@@ -497,14 +499,16 @@ def generate_trend_image(
     w, h = _aspect_to_size(ar)
     cfg = cfg or {}
 
-    user_prompt = f"""Sản phẩm / Trend thời trang cần tạo ảnh: "{topic_clean}"
+    cur_year = datetime.now(timezone(timedelta(hours=7))).year
+    user_prompt = f"""Năm hiện tại tại Việt Nam: {cur_year} (TUYỆT ĐỐI KHÔNG ghi năm 2024/2025/2026!)
+Sản phẩm / Trend thời trang cần tạo ảnh: "{topic_clean}"
 Phong cách xu hướng chọn: {st_cfg['label']} ({st_cfg['en_style']})
 Khổ ảnh: {ar}
-Giá bán / Ưu đãi shop muốn nhấn: {price_offer.strip() or '(Chưa nhập — dùng nhãn HOT TREND hoặc bỏ qua giá cụ thể)'}
+Giá bán / Ưu đãi shop muốn nhấn: {price_offer.strip() or f'(Chưa nhập — dùng nhãn HOT TREND {cur_year})'}
 CTA mong muốn: {shop_cta.strip() or 'INBOX TƯ VẤN SIZE'}
 Ghi chú thêm của shop: {extra_notes.strip() or '(Không có)'}
 
-Hãy xuất JSON gồm `prompt_en` (tiếng Anh, chi tiết, KHÔNG có chữ trong ảnh), `analysis`, `caption_tip` và 2-3 lớp chữ Canva tiếng Việt sắc nét!"""
+Hãy xuất JSON gồm `prompt_en`, `analysis`, `caption_tip` và đúng 2 lớp chữ Canva đặt gọn ở vùng dưới (`y_pct: 79` và `y_pct: 90`) để tuyệt đối không che khuôn mặt mẫu!"""
 
     cur_prov = cfg.get("provider", "gemini")
     api_keys = cfg.get("api_keys") or {}
@@ -576,26 +580,29 @@ Hãy xuất JSON gồm `prompt_en` (tiếng Anh, chi tiết, KHÔNG có chữ tr
     elif "no text" not in prompt_en.lower():
         prompt_en += ", no text, no watermark, no letters"
 
-    # Normalize Canva overlay layers
+    # Normalize Canva overlay layers strictly inside safe bottom zone (NEVER cover model's face at y=12..70%!)
     raw_layers = parsed.get("layers") or []
     clean_layers: List[Dict[str, Any]] = []
-    for raw_l in raw_layers[:4]:
+    safe_ys = [79.0, 90.0]
+    for idx_l, raw_l in enumerate(raw_layers[:2]):
         if not isinstance(raw_l, dict):
             continue
         txt = str(raw_l.get("text") or "").strip()
         if not txt:
             continue
-        kind = "badge" if str(raw_l.get("kind") or "").lower() == "badge" else "text"
+        # Fix any stale year hallucination (2024/2025/2026 -> cur_year)
+        txt = re.sub(r"\b202[456]\b", str(cur_year), txt)
+        kind = "badge" if (idx_l == 1 or str(raw_l.get("kind") or "").lower() == "badge") else "text"
         clean_layers.append({
             "kind": kind,
-            "text": txt[:75],
-            "x_pct": round(_clamp(raw_l.get("x_pct", 50), 10, 90, 50), 1),
-            "y_pct": round(_clamp(raw_l.get("y_pct", 14), 8, 92, 14), 1),
-            "font_size": int(round(_clamp(raw_l.get("font_size", 36), 18, 66, 36))),
-            "color": str(raw_l.get("color") or st_cfg["accent_color"]),
-            "bg_color": str(raw_l.get("bg_color") or (st_cfg["accent_bg"] if kind == "badge" else "#0F172A")),
-            "bold": bool(raw_l.get("bold", True)),
-            "rotation": int(round(_clamp(raw_l.get("rotation", 0), -12, 12, 0))),
+            "text": txt[:65],
+            "x_pct": 50.0,
+            "y_pct": safe_ys[idx_l],
+            "font_size": int(round(_clamp(raw_l.get("font_size", 40 if kind == "text" else 27), 20, 48, 36))),
+            "color": str(raw_l.get("color") or ("#FFFFFF" if kind == "text" else st_cfg["accent_color"])),
+            "bg_color": "transparent" if kind == "text" else str(raw_l.get("bg_color") or st_cfg["accent_bg"]),
+            "bold": True,
+            "rotation": 0,
         })
 
     if not clean_layers:
@@ -603,20 +610,20 @@ Hãy xuất JSON gồm `prompt_en` (tiếng Anh, chi tiết, KHÔNG có chữ tr
             {
                 "kind": "text",
                 "text": topic_clean.upper()[:34],
-                "x_pct": 50,
-                "y_pct": 12,
-                "font_size": 42,
+                "x_pct": 50.0,
+                "y_pct": 79.0,
+                "font_size": 40,
                 "color": "#FFFFFF",
-                "bg_color": "#0F172A",
+                "bg_color": "transparent",
                 "bold": True,
                 "rotation": 0,
             },
             {
                 "kind": "badge",
-                "text": f"🔥 {price_offer.strip()}" if price_offer.strip() else "🔥 HOT TREND 2027",
-                "x_pct": 50,
-                "y_pct": 88,
-                "font_size": 28,
+                "text": f"🔥 {price_offer.strip()}" if price_offer.strip() else f"🔥 HOT TREND {cur_year}",
+                "x_pct": 50.0,
+                "y_pct": 90.0,
+                "font_size": 27,
                 "color": st_cfg["accent_color"],
                 "bg_color": st_cfg["accent_bg"],
                 "bold": True,
@@ -624,43 +631,41 @@ Hãy xuất JSON gồm `prompt_en` (tiếng Anh, chi tiết, KHÔNG có chữ tr
             },
         ]
 
-    # Step 2: Generate the actual trending photo!
-    seed = random.randint(100, 999999)
+    # Step 2: Get REAL crisp HD Vietnamese fashion Lookbook gallery (ZERO blurry/ghost AI faces!) OR Paid Gemini Image!
     image_data_url = ""
     engine_used = ""
     gen_note = ""
+    gallery: List[Dict[str, Any]] = []
 
     if use_gemini_paid and gemini_key:
         gem_url = _try_gemini_text_to_image(prompt_en, gemini_key)
         if gem_url:
             image_data_url = gem_url
             engine_used = "Gemini Image (Trả phí)"
+            gallery = [{"data_url": gem_url, "source": "Gemini Image AI", "title": topic_clean, "width": w, "height": h}]
         else:
-            gen_note = "ℹ️ Key Gemini hiện tại là gói miễn phí — hệ thống tự động chuyển sang cổng Flux AI miễn phí 100%!"
+            gen_note = "ℹ️ Key Gemini hiện tại là gói miễn phí — hệ thống tự động lấy 6 ảnh Lookbook HD người mẫu thật Việt Nam để sếp chọn & ghép chữ Canva cực nét!"
 
     if not image_data_url:
-        image_data_url, engine_used, fb_note = _generate_image_free_pollinations(
-            prompt_en=prompt_en,
-            width=w,
-            height=h,
-            seed=seed,
-            topic_fallback=topic_clean,
-            serper_key=cfg.get("serper_api_key", ""),
-        )
-        if fb_note and not gen_note:
-            gen_note = fb_note
+        gallery = _fetch_serper_lookbook_gallery(topic_clean, st_key, cfg.get("serper_api_key", ""), max_photos=6)
+        if gallery:
+            image_data_url = gallery[0]["data_url"]
+            engine_used = f"Ảnh Lookbook HD Thật VN ({len(gallery)} mẫu chọn nhanh · 0đ)"
+        else:
+            raise RuntimeError("Không tải được ảnh mẫu HD cho từ khóa này. Sếp hãy tải ảnh sản phẩm thật của shop lên khung bên trái để áp khung Canva nhé!")
 
     return {
         "image_data_url": image_data_url,
+        "gallery": gallery,
         "engine_used": engine_used,
         "planner_model": planner_model,
         "style": st_key,
         "style_label": st_cfg["label"],
         "frame_style": st_cfg["frame_style"],
         "aspect_ratio": ar,
-        "width": w,
-        "height": h,
-        "analysis": str(parsed.get("analysis") or f"Đã tạo ảnh xu hướng phong cách {st_cfg['label']} chuẩn khổ {ar} sẵn sàng chèn chữ/logo Canva!"),
+        "width": gallery[0]["width"] if gallery else w,
+        "height": gallery[0]["height"] if gallery else h,
+        "analysis": str(parsed.get("analysis") or f"Đã tìm {len(gallery)} ảnh Lookbook HD người mẫu thật phong cách {st_cfg['label']} chuẩn khổ {ar} và bố trí chữ ở vùng an toàn không che mặt!"),
         "caption_tip": str(parsed.get("caption_tip") or ""),
         "prompt_en": prompt_en,
         "layers": clean_layers,
