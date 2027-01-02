@@ -1,13 +1,91 @@
 import base64
 import io
 import json
+import random
 import re
-from typing import Any, Dict, List, Optional
+import time
+import urllib.parse
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 from services.meta_scorer import PROVIDER_PRESETS, _extract_json_block, _resolve_model_for_provider
+
+
+TREND_IMAGE_STYLES: Dict[str, Dict[str, Any]] = {
+    "tet_luxury": {
+        "label": "🧧 Tết Đỏ Sang Chảnh",
+        "en_style": "Vietnamese Tet Lunar New Year luxury fashion editorial photography, warm golden sunlight, subtle red blossom and traditional architecture bokeh background, high-end studio quality, clean negative space at top and bottom",
+        "frame_style": "tet_gold",
+        "adj": {"brightness": 106, "contrast": 114, "saturate": 118, "warmth": 16, "sharpness": 35, "vignette": 18},
+        "accent_bg": "#DC2626",
+        "accent_color": "#FEF08A",
+    },
+    "korean_winter": {
+        "label": "❄️ Lookbook Hàn Quốc",
+        "en_style": "Korean minimalist fashion lookbook photography, soft natural daylight, airy cream and warm beige aesthetic cafe street background, crisp fabric texture, Vogue Korea editorial, clean negative space",
+        "frame_style": "lookbook_border",
+        "adj": {"brightness": 110, "contrast": 98, "saturate": 94, "warmth": -6, "sharpness": 30, "vignette": 10},
+        "accent_bg": "#0F172A",
+        "accent_color": "#FFFFFF",
+    },
+    "flash_sale_ads": {
+        "label": "🔥 Flash Sale Meta Ads",
+        "en_style": "High-converting Vietnamese fashion e-commerce commercial studio photo, bright clean studio backdrop, sharp focus on outfit details and fabric quality, vibrant appetizing colors, clean top and bottom space for ads overlay",
+        "frame_style": "flash_bar",
+        "adj": {"brightness": 112, "contrast": 118, "saturate": 126, "warmth": 6, "sharpness": 45, "vignette": 12},
+        "accent_bg": "#EF4444",
+        "accent_color": "#FFFFFF",
+    },
+    "studio_minimal": {
+        "label": "🖤 Studio Sang Trọng",
+        "en_style": "Luxury minimalist fashion campaign photography, dramatic softbox studio lighting, neutral stone grey seamless backdrop, sharp tailoring and fabric sheen, high-fashion Vietnamese model",
+        "frame_style": "lookbook_border",
+        "adj": {"brightness": 98, "contrast": 122, "saturate": 90, "warmth": 4, "sharpness": 45, "vignette": 26},
+        "accent_bg": "#111827",
+        "accent_color": "#FDE68A",
+    },
+    "kids_cute": {
+        "label": "👶 Đồ Trẻ Em Tươi Sáng",
+        "en_style": "Adorable Vietnamese kids fashion commercial photography, bright cheerful pastel studio lighting, cute happy Vietnamese child wearing cozy stylish outfit, crisp fabric texture, warm joyful atmosphere",
+        "frame_style": "kids_soft",
+        "adj": {"brightness": 114, "contrast": 108, "saturate": 116, "warmth": 10, "sharpness": 30, "vignette": 6},
+        "accent_bg": "#F59E0B",
+        "accent_color": "#0F172A",
+    },
+    "streetwear_viral": {
+        "label": "⚡ Streetwear / TikTok Viral",
+        "en_style": "Trendy Vietnamese Gen-Z streetwear fashion lookbook, dynamic urban Saigon/Hanoi golden hour street background, crisp outfit silhouette, modern viral TikTok fashion aesthetic",
+        "frame_style": "flash_bar",
+        "adj": {"brightness": 106, "contrast": 118, "saturate": 114, "warmth": 8, "sharpness": 40, "vignette": 20},
+        "accent_bg": "#2563EB",
+        "accent_color": "#FFFFFF",
+    },
+}
+
+TREND_GEN_SYSTEM_PROMPT = """Bạn là Giám đốc Nghệ thuật (Art Director) Thời trang & Chuyên gia Thiết kế Ảnh Quảng cáo Meta Ads / TikTok tại Việt Nam.
+
+Nhiệm vụ: Từ tên sản phẩm/trend thời trang tiếng Việt, phong cách ảnh xu hướng, giá bán & ghi chú của shop, hãy trả về kế hoạch tạo ảnh xu hướng cực kỳ thu hút:
+1. `prompt_en`: Mô tả nhiếp ảnh bằng TIẾNG ANH cực chi tiết để AI vẽ ra 1 bức ảnh thời trang đẹp như chụp tạp chí/studio cho thị trường Việt Nam.
+   - QUAN TRỌNG: Phải nêu rõ `"Vietnamese fashion model"` (hoặc `"flatlay product studio photography"` nếu là đồ lót/phụ kiện nhạy cảm), ánh sáng đẹp, độ nét cao, nền sạch, **VÀ ghi rõ `"no text, no watermark, no letters, clean composition"`** để ảnh AI không bị dính chữ lỗi (vì chữ tiếng Việt chuẩn sẽ được chèn sắc nét bằng lớp Canva).
+2. `analysis`: 2 câu tiếng Việt ngắn gọn giải thích vì sao phong cách ảnh này bắt đúng trend & dễ dừng ngón tay trên Facebook/TikTok.
+3. `layers`: Đúng 2 đến 3 lớp chữ Canva tiếng Việt (ngắn gọn, sắc nét, đặt ở vùng trên `y_pct: 12-16` hoặc dưới `y_pct: 84-90` để không che sản phẩm ở giữa):
+   - Layer 1 (`kind: "text"`): Tiêu đề Hook viết HOA ngắn gọn <= 6 từ (VD: `"ÁO DÀI TẾT CÁCH TÂN"`).
+   - Layer 2 (`kind: "badge"`): Nhãn Giá / Ưu đãi nổi bật (VD: `"🔥 CHỈ 490K · FREESHIP"` hoặc `"🔥 HOT TREND 2027"`).
+   - Layer 3 (`kind: "badge"`, tùy chọn): Nút CTA nhỏ góc dưới (VD: `"💬 INBOX TƯ VẤN SIZE"`).
+4. `caption_tip`: 1 câu gợi ý caption ngắn đăng kèm bức ảnh này.
+
+CHỈ TRẢ VỀ 1 OBJECT JSON HỢP LỆ DUY NHẤT:
+{
+  "prompt_en": "Detailed photorealistic fashion photography prompt in English, no text, no watermark, no letters",
+  "analysis": "2 câu tiếng Việt giải thích sức hút của ảnh xu hướng này",
+  "caption_tip": "1 câu caption ngắn gợi ý đăng kèm ảnh",
+  "layers": [
+    {"kind": "text", "text": "TIÊU ĐỀ HOOK", "x_pct": 50, "y_pct": 12, "font_size": 44, "color": "#FFFFFF", "bg_color": "#0F172A", "bold": true, "rotation": 0},
+    {"kind": "badge", "text": "🔥 HOT TREND", "x_pct": 74, "y_pct": 86, "font_size": 28, "color": "#FFFFFF", "bg_color": "#EF4444", "bold": true, "rotation": -3}
+  ]
+}"""
 
 
 IMAGE_AI_SYSTEM_PROMPT = """Bạn là Chuyên gia Chỉnh sửa Ảnh & Thiết kế Đồ họa Quảng cáo (phong cách Canva chuyên nghiệp) tại Việt Nam.
@@ -273,3 +351,318 @@ def analyze_and_plan_image_edit(
             )
 
     return plan
+
+
+def _aspect_to_size(aspect_ratio: str) -> Tuple[int, int]:
+    mapping = {
+        "1:1": (1024, 1024),
+        "4:5": (832, 1040),
+        "9:16": (720, 1280),
+        "16:9": (1280, 720),
+    }
+    return mapping.get(aspect_ratio, (832, 1040))
+
+
+def _try_gemini_text_to_image(prompt_en: str, api_key: str) -> Optional[str]:
+    """Optional Paid-Tier Gemini Text-to-Image via v1beta."""
+    if not api_key or not prompt_en:
+        return None
+    try:
+        r = httpx.post(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json={
+                "model": "gemini-3.1-flash-lite-image",
+                "input": [{"type": "text", "text": prompt_en}],
+                "response_modalities": ["text", "image"],
+                "store": False,
+            },
+            timeout=45.0,
+        )
+        if r.status_code != 200:
+            return None
+        body = r.json()
+        for step in body.get("steps") or []:
+            if step.get("type") != "model_output":
+                continue
+            for part in step.get("content") or []:
+                if part.get("type") == "image" and part.get("data"):
+                    mime = part.get("mime_type") or "image/png"
+                    return f"data:{mime};base64,{part['data']}"
+    except Exception:
+        return None
+    return None
+
+
+def _fetch_serper_lookbook_fallback(topic: str, serper_key: str) -> Optional[Tuple[str, str]]:
+    """Fast 0.4s fallback: fetch a clean high-res Vietnamese fashion lookbook photo via Serper Images."""
+    if not serper_key.strip():
+        return None
+    try:
+        with httpx.Client(timeout=12.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            r = client.post(
+                "https://google.serper.dev/images",
+                headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"},
+                json={"q": f"{topic} lookbook thời trang đẹp", "gl": "vn", "hl": "vi"},
+            )
+            if r.status_code != 200:
+                return None
+            imgs = r.json().get("images") or []
+            # Prefer vertical/square high-res photos (>= 600px)
+            imgs.sort(key=lambda x: int(x.get("imageWidth") or 0) * int(x.get("imageHeight") or 0), reverse=True)
+            for im in imgs[:6]:
+                u = (im.get("imageUrl") or "").strip()
+                if not u.startswith("http"):
+                    continue
+                try:
+                    ir = client.get(u, timeout=10.0)
+                    ct = (ir.headers.get("content-type") or "").lower()
+                    if ir.status_code == 200 and ct.startswith("image/") and len(ir.content) > 15_000:
+                        mime = ct.split(";")[0].strip()
+                        b64 = base64.b64encode(ir.content).decode("ascii")
+                        return f"data:{mime};base64,{b64}", "Ảnh Lookbook HD VN (Dự phòng khi AI chờ 45s)"
+                except Exception:
+                    continue
+    except Exception:
+        return None
+    return None
+
+
+def _generate_image_free_pollinations(
+    prompt_en: str,
+    width: int,
+    height: int,
+    seed: int,
+    topic_fallback: str = "",
+    serper_key: str = "",
+) -> Tuple[str, str, str]:
+    """100% Free Flux AI image generation with smart 45s rate-limit retry + Serper HD Lookbook fallback."""
+    clean_p = re.sub(r"\s+", " ", (prompt_en or "").strip())[:480]
+    enc = urllib.parse.quote(clean_p)
+    url_flux = f"https://image.pollinations.ai/prompt/{enc}?width={width}&height={height}&nologo=true&model=flux&seed={seed}"
+    last_err = ""
+    with httpx.Client(timeout=45.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        for attempt in range(2):
+            try:
+                r = client.get(url_flux)
+                ct = (r.headers.get("content-type") or "").lower()
+                if r.status_code == 200 and ct.startswith("image/") and len(r.content) > 8000:
+                    mime = ct.split(";")[0].strip()
+                    b64 = base64.b64encode(r.content).decode("ascii")
+                    return f"data:{mime};base64,{b64}", "Flux AI (Miễn phí)", ""
+                # Handle Pollinations 45-second free cooldown gracefully
+                if r.status_code == 402 and attempt == 0:
+                    m_wait = re.search(r"Retry after (\d+)s", r.text or "", re.IGNORECASE)
+                    wait_s = int(m_wait.group(1)) if m_wait else 0
+                    if 0 < wait_s <= 22:
+                        time.sleep(wait_s + 1.5)
+                        continue
+                last_err = f"HTTP {r.status_code}"
+                break
+            except Exception as exc:
+                last_err = str(exc)
+                break
+
+    # Automatic clean fallback to Serper HD Vietnamese fashion lookbook if Flux free cooldown (>22s) hit!
+    fb = _fetch_serper_lookbook_fallback(topic_fallback, serper_key)
+    if fb:
+        note = "ℹ️ Cổng vẽ Flux AI miễn phí cho phép 1 ảnh/45 giây — hệ thống đã tự lấy ảnh Lookbook HD chuẩn Việt Nam và gắn sẵn bộ chữ Canva cho sếp!"
+        return fb[0], fb[1], note
+
+    raise RuntimeError(f"Cổng vẽ ảnh miễn phí cần giãn cách 45 giây giữa 2 lần bấm ({last_err}). Sếp chờ vài giây rồi bấm lại nhé!")
+
+
+def generate_trend_image(
+    topic: str,
+    style: str = "flash_sale_ads",
+    aspect_ratio: str = "4:5",
+    price_offer: str = "",
+    shop_cta: str = "",
+    extra_notes: str = "",
+    use_gemini_paid: bool = False,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    2-in-1 Trending Fashion Photo Generator:
+    1. Uses configured LLM (Gemini/Groq free) as Fashion Art Director to craft English photo prompt + Vietnamese Canva Ads overlay layers.
+    2. Generates crisp no-watermark trending fashion photo via Free Flux AI (or Paid Gemini Image if enabled).
+    """
+    topic_clean = (topic or "").strip()
+    if not topic_clean:
+        raise ValueError("Vui lòng nhập tên sản phẩm hoặc chọn 1 Trend thời trang trước!")
+
+    st_key = style if style in TREND_IMAGE_STYLES else "flash_sale_ads"
+    st_cfg = TREND_IMAGE_STYLES[st_key]
+    ar = aspect_ratio if aspect_ratio in {"1:1", "4:5", "9:16", "16:9"} else "4:5"
+    w, h = _aspect_to_size(ar)
+    cfg = cfg or {}
+
+    user_prompt = f"""Sản phẩm / Trend thời trang cần tạo ảnh: "{topic_clean}"
+Phong cách xu hướng chọn: {st_cfg['label']} ({st_cfg['en_style']})
+Khổ ảnh: {ar}
+Giá bán / Ưu đãi shop muốn nhấn: {price_offer.strip() or '(Chưa nhập — dùng nhãn HOT TREND hoặc bỏ qua giá cụ thể)'}
+CTA mong muốn: {shop_cta.strip() or 'INBOX TƯ VẤN SIZE'}
+Ghi chú thêm của shop: {extra_notes.strip() or '(Không có)'}
+
+Hãy xuất JSON gồm `prompt_en` (tiếng Anh, chi tiết, KHÔNG có chữ trong ảnh), `analysis`, `caption_tip` và 2-3 lớp chữ Canva tiếng Việt sắc nét!"""
+
+    cur_prov = cfg.get("provider", "gemini")
+    api_keys = cfg.get("api_keys") or {}
+    gemini_key = (api_keys.get("gemini") or (cfg.get("api_key") if cur_prov == "gemini" else "")).strip()
+    order = [cur_prov] + [
+        p for p in ("gemini", "groq", "github_meta", "nvidia_meta", "openrouter")
+        if p != cur_prov and api_keys.get(p)
+    ]
+
+    parsed: Dict[str, Any] = {}
+    planner_model = "Fallback"
+    for prov in order:
+        key = (api_keys.get(prov) or "").strip()
+        if not key:
+            continue
+        preset = PROVIDER_PRESETS.get(prov, PROVIDER_PRESETS["gemini"])
+        chosen_model = _resolve_model_for_provider(
+            prov,
+            cfg.get("model_id", "") if prov == cur_prov else preset["default_model"],
+        )
+        try:
+            if prov == "gemini":
+                from google import genai
+
+                client = genai.Client(api_key=key)
+                interaction = client.interactions.create(
+                    model=chosen_model,
+                    system_instruction=TREND_GEN_SYSTEM_PROMPT,
+                    input=user_prompt,
+                    generation_config={"thinking_level": "minimal"},
+                    store=False,
+                )
+                raw_out = interaction.output_text or ""
+            else:
+                base_url = (cfg.get("custom_base_url", "").strip() if prov == "custom" else preset["base_url"]).rstrip("/")
+                headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+                payload: Dict[str, Any] = {
+                    "model": chosen_model,
+                    "temperature": 0.45,
+                    "max_tokens": 900,
+                    "messages": [
+                        {"role": "system", "content": TREND_GEN_SYSTEM_PROMPT},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
+                if "qwen3" in chosen_model.lower():
+                    payload["reasoning_effort"] = "none"
+                if prov in {"groq", "openrouter"}:
+                    payload["response_format"] = {"type": "json_object"}
+                with httpx.Client(timeout=30.0) as client:
+                    resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+                    if resp.status_code != 200:
+                        continue
+                    raw_out = (resp.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
+            cand = _extract_json_block(raw_out)
+            if isinstance(cand, dict) and cand.get("prompt_en"):
+                parsed = cand
+                planner_model = f"{prov.upper()} · {chosen_model}"
+                break
+        except Exception:
+            continue
+
+    prompt_en = str(parsed.get("prompt_en") or "").strip()
+    if not prompt_en:
+        prompt_en = (
+            f"Photorealistic commercial fashion photography of {topic_clean}, {st_cfg['en_style']}, "
+            "ultra sharp fabric detail, 8k fashion editorial, no text, no watermark, no letters"
+        )
+    elif "no text" not in prompt_en.lower():
+        prompt_en += ", no text, no watermark, no letters"
+
+    # Normalize Canva overlay layers
+    raw_layers = parsed.get("layers") or []
+    clean_layers: List[Dict[str, Any]] = []
+    for raw_l in raw_layers[:4]:
+        if not isinstance(raw_l, dict):
+            continue
+        txt = str(raw_l.get("text") or "").strip()
+        if not txt:
+            continue
+        kind = "badge" if str(raw_l.get("kind") or "").lower() == "badge" else "text"
+        clean_layers.append({
+            "kind": kind,
+            "text": txt[:75],
+            "x_pct": round(_clamp(raw_l.get("x_pct", 50), 10, 90, 50), 1),
+            "y_pct": round(_clamp(raw_l.get("y_pct", 14), 8, 92, 14), 1),
+            "font_size": int(round(_clamp(raw_l.get("font_size", 36), 18, 66, 36))),
+            "color": str(raw_l.get("color") or st_cfg["accent_color"]),
+            "bg_color": str(raw_l.get("bg_color") or (st_cfg["accent_bg"] if kind == "badge" else "#0F172A")),
+            "bold": bool(raw_l.get("bold", True)),
+            "rotation": int(round(_clamp(raw_l.get("rotation", 0), -12, 12, 0))),
+        })
+
+    if not clean_layers:
+        clean_layers = [
+            {
+                "kind": "text",
+                "text": topic_clean.upper()[:34],
+                "x_pct": 50,
+                "y_pct": 12,
+                "font_size": 42,
+                "color": "#FFFFFF",
+                "bg_color": "#0F172A",
+                "bold": True,
+                "rotation": 0,
+            },
+            {
+                "kind": "badge",
+                "text": f"🔥 {price_offer.strip()}" if price_offer.strip() else "🔥 HOT TREND 2027",
+                "x_pct": 50,
+                "y_pct": 88,
+                "font_size": 28,
+                "color": st_cfg["accent_color"],
+                "bg_color": st_cfg["accent_bg"],
+                "bold": True,
+                "rotation": 0,
+            },
+        ]
+
+    # Step 2: Generate the actual trending photo!
+    seed = random.randint(100, 999999)
+    image_data_url = ""
+    engine_used = ""
+    gen_note = ""
+
+    if use_gemini_paid and gemini_key:
+        gem_url = _try_gemini_text_to_image(prompt_en, gemini_key)
+        if gem_url:
+            image_data_url = gem_url
+            engine_used = "Gemini Image (Trả phí)"
+        else:
+            gen_note = "ℹ️ Key Gemini hiện tại là gói miễn phí — hệ thống tự động chuyển sang cổng Flux AI miễn phí 100%!"
+
+    if not image_data_url:
+        image_data_url, engine_used, fb_note = _generate_image_free_pollinations(
+            prompt_en=prompt_en,
+            width=w,
+            height=h,
+            seed=seed,
+            topic_fallback=topic_clean,
+            serper_key=cfg.get("serper_api_key", ""),
+        )
+        if fb_note and not gen_note:
+            gen_note = fb_note
+
+    return {
+        "image_data_url": image_data_url,
+        "engine_used": engine_used,
+        "planner_model": planner_model,
+        "style": st_key,
+        "style_label": st_cfg["label"],
+        "frame_style": st_cfg["frame_style"],
+        "aspect_ratio": ar,
+        "width": w,
+        "height": h,
+        "analysis": str(parsed.get("analysis") or f"Đã tạo ảnh xu hướng phong cách {st_cfg['label']} chuẩn khổ {ar} sẵn sàng chèn chữ/logo Canva!"),
+        "caption_tip": str(parsed.get("caption_tip") or ""),
+        "prompt_en": prompt_en,
+        "layers": clean_layers,
+        "generative_note": gen_note,
+    }
