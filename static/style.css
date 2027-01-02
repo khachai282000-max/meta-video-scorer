@@ -1336,3 +1336,20 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
 }
+
+/* 2-in-1 Trending Fashion Photo Studio */
+.img-mode-tabs-3 {
+  grid-template-columns: repeat(3, 1fr) !important;
+}
+.trend-img-box {
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 12px;
+  padding: 11px 12px;
+}
+.trend-img-section {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  border-radius: 12px;
+  padding: 11px 12px;
+}

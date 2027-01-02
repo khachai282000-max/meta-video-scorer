@@ -1444,6 +1444,9 @@ function renderFullTrendsPanel(data) {
           <button class="btn btn-outline btn-sm" onclick='writeContentFromTrend(${JSON.stringify(t.name)}, ${JSON.stringify(t.recommended_ads_price || t.price_range || "")}, ${JSON.stringify((t.why_trending || "") + ". " + (t.buyer_insight || "") + ". " + (sc15.hook_0_3s || ""))})'>
             ✍️ Viết Content Ads
           </button>
+          <button class="btn btn-outline btn-sm" onclick='createImageFromTrend(${JSON.stringify(t.name)}, ${JSON.stringify(t.recommended_ads_price || t.price_range || "")}, ${JSON.stringify(t.category || "all")}, ${JSON.stringify(sc15.hook_0_3s || t.why_trending || "")})'>
+            🎨 Tạo ảnh Trend này
+          </button>
         </div>
       </article>
     `;
@@ -1515,6 +1518,28 @@ function writeContentFromTrend(name, priceRange, notes) {
   if (priceEl) priceEl.value = priceRange;
   if (notesEl) notesEl.value = notes;
   showToast(`✍️ Đã điền sẵn trend "${name}" — bấm "Tạo trọn bộ Content" để viết ngay!`);
+}
+
+function createImageFromTrend(name, priceRange, category = 'all', notes = '') {
+  switchTab('image');
+  if (typeof switchImgMode === 'function') switchImgMode('trend');
+  const topicEl = document.getElementById('trImgTopic');
+  const priceEl = document.getElementById('trImgPrice');
+  const notesEl = document.getElementById('trImgNotes');
+  const styleEl = document.getElementById('trImgStyle');
+  if (topicEl) topicEl.value = name;
+  if (priceEl) priceEl.value = priceRange || '';
+  if (notesEl) notesEl.value = (notes || '').slice(0, 140);
+  if (styleEl) {
+    const low = (name || '').toLowerCase();
+    if (low.includes('tết') || low.includes('áo dài')) styleEl.value = 'tet_luxury';
+    else if (category === 'kids' || low.includes('bé') || low.includes('trẻ em')) styleEl.value = 'kids_cute';
+    else if (category === 'men' || low.includes('nam') || low.includes('street')) styleEl.value = 'streetwear_viral';
+    else if (low.includes('tiệc') || low.includes('đầm') || low.includes('sang')) styleEl.value = 'studio_minimal';
+    else if (low.includes('hàn') || low.includes('len') || low.includes('khoác')) styleEl.value = 'korean_winter';
+    else styleEl.value = 'flash_sale_ads';
+  }
+  showToast(`🎨 Đã nạp Trend "${name}" sang Studio Ảnh! Tải ảnh thật gắn khung hoặc bấm 🪄 AI Vẽ Ảnh mới ngay!`);
 }
 
 
@@ -1595,6 +1620,7 @@ function _renderKwRowsHtml(items) {
         <div class="kw-actions">
           <button class="btn btn-primary btn-sm" onclick='huntFromTrend(${JSON.stringify(k.keyword)})'>🚀 Săn 5 video</button>
           <button class="btn btn-outline btn-sm" onclick='writeContentFromTrend(${JSON.stringify(k.keyword)}, "", ${JSON.stringify("Từ khóa khách đang tìm nhiều trên TikTok: " + k.keyword + ". " + (k.usage_tip || ""))})'>✍️ Content</button>
+          <button class="btn btn-outline btn-sm" onclick='createImageFromTrend(${JSON.stringify(k.keyword)}, "", "all", ${JSON.stringify(k.usage_tip || "")})'>🎨 Ảnh</button>
           ${k.proof_url ? `<a class="btn btn-ghost btn-sm" href="${esc(k.proof_url)}" target="_blank" rel="noopener">↗️ Mở TikTok</a>` : ''}
         </div>
       </div>

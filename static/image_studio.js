@@ -3,6 +3,7 @@ const imgStudio = {
   baseImage: null,
   originalFile: null,
   aspectRatio: 'original',
+  frameStyle: 'none',
   rotation: 0,
   flipH: false,
   showOriginal: false,
@@ -28,8 +29,10 @@ const IMG_PRESETS = {
 };
 
 function switchImgMode(mode) {
+  document.getElementById('imgModeBtnTrend')?.classList.toggle('active', mode === 'trend');
   document.getElementById('imgModeBtnAI')?.classList.toggle('active', mode === 'ai');
   document.getElementById('imgModeBtnManual')?.classList.toggle('active', mode === 'manual');
+  document.getElementById('imgPanelTrend')?.classList.toggle('active', mode === 'trend');
   document.getElementById('imgPanelAI')?.classList.toggle('active', mode === 'ai');
   document.getElementById('imgPanelManual')?.classList.toggle('active', mode === 'manual');
 }
@@ -37,6 +40,7 @@ function switchImgMode(mode) {
 function imgStudioPushHistory() {
   const snap = {
     aspectRatio: imgStudio.aspectRatio,
+    frameStyle: imgStudio.frameStyle,
     rotation: imgStudio.rotation,
     flipH: imgStudio.flipH,
     adj: { ...imgStudio.adj },
@@ -50,6 +54,7 @@ function imgStudioUndo() {
   if (!imgStudio.history.length) return showToast('Không còn bước nào để hoàn tác.');
   const prev = imgStudio.history.pop();
   imgStudio.aspectRatio = prev.aspectRatio;
+  imgStudio.frameStyle = prev.frameStyle || 'none';
   imgStudio.rotation = prev.rotation;
   imgStudio.flipH = prev.flipH;
   imgStudio.adj = { ...prev.adj };
@@ -66,6 +71,7 @@ function imgStudioResetAll() {
   if (!imgStudio.baseImage) return;
   imgStudioPushHistory();
   imgStudio.aspectRatio = 'original';
+  imgStudio.frameStyle = 'none';
   imgStudio.rotation = 0;
   imgStudio.flipH = false;
   imgStudio.adj = { ...IMG_PRESETS.original };
@@ -275,6 +281,46 @@ function imgStudioRender(forExport = false) {
       grad.addColorStop(1, `rgba(0,0,0,${(imgStudio.adj.vignette / 100) * 0.95})`);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, cw, ch);
+      ctx.restore();
+    }
+
+    // 4.5 Decorative Canva Pro Trend Frames (subtle, clean, high-converting Ads aesthetics!)
+    if (imgStudio.frameStyle && imgStudio.frameStyle !== 'none') {
+      ctx.save();
+      if (imgStudio.frameStyle === 'tet_gold') {
+        const gBot = ctx.createLinearGradient(0, ch * 0.72, 0, ch);
+        gBot.addColorStop(0, 'rgba(127, 29, 29, 0)');
+        gBot.addColorStop(1, 'rgba(127, 29, 29, 0.78)');
+        ctx.fillStyle = gBot;
+        ctx.fillRect(0, ch * 0.72, cw, ch * 0.28);
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+        ctx.lineWidth = Math.max(4, cw * 0.008);
+        const pad = Math.round(cw * 0.025);
+        ctx.strokeRect(pad, pad, cw - pad * 2, ch - pad * 2);
+      } else if (imgStudio.frameStyle === 'flash_bar') {
+        const gTop = ctx.createLinearGradient(0, 0, 0, ch * 0.22);
+        gTop.addColorStop(0, 'rgba(15, 23, 42, 0.72)');
+        gTop.addColorStop(1, 'rgba(15, 23, 42, 0)');
+        ctx.fillStyle = gTop;
+        ctx.fillRect(0, 0, cw, ch * 0.22);
+        const gBot = ctx.createLinearGradient(0, ch * 0.74, 0, ch);
+        gBot.addColorStop(0, 'rgba(15, 23, 42, 0)');
+        gBot.addColorStop(1, 'rgba(15, 23, 42, 0.82)');
+        ctx.fillStyle = gBot;
+        ctx.fillRect(0, ch * 0.74, cw, ch * 0.26);
+      } else if (imgStudio.frameStyle === 'lookbook_border') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+        ctx.lineWidth = Math.max(3, cw * 0.005);
+        const pad = Math.round(cw * 0.032);
+        ctx.strokeRect(pad, pad, cw - pad * 2, ch - pad * 2);
+      } else if (imgStudio.frameStyle === 'kids_soft') {
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+        ctx.lineWidth = Math.max(6, cw * 0.011);
+        const pad = Math.round(cw * 0.02);
+        ctx.beginPath();
+        ctx.roundRect(pad, pad, cw - pad * 2, ch - pad * 2, 24);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -603,6 +649,189 @@ async function imgStudioRunAI() {
   } finally {
     btn.disabled = false;
     btn.textContent = '🚀 AI Phân tích & Tự chỉnh ảnh';
+  }
+}
+
+
+/* ================= 2-IN-1 TRENDING FASHION PHOTO STUDIO ================= */
+function imgStudioApplyTrendTemplate(tplKey) {
+  if (!imgStudio.baseImage) {
+    showToast('⚠️ Hãy bấm "📷 Chọn ảnh" tải ảnh sản phẩm thật của shop lên trước (hoặc bấm nút 🪄 AI Vẽ Ảnh mới bên dưới)!');
+    return;
+  }
+  imgStudioPushHistory();
+
+  const rawTopic = (document.getElementById('trImgTopic')?.value || '').trim();
+  const rawPrice = (document.getElementById('trImgPrice')?.value || '').trim();
+  const rawCta = (document.getElementById('trImgCta')?.value || '').trim();
+  const arSel = document.getElementById('trImgAspect')?.value || '4:5';
+
+  const titleTxt = (rawTopic || 'BỘ SƯU TẬP MỚI 2027').toUpperCase().slice(0, 34);
+  const priceTxt = rawPrice || '🔥 HOT TREND · FREESHIP';
+  const ctaTxt = rawCta || '💬 INBOX TƯ VẤN SIZE';
+  const keptLogos = imgStudio.layers.filter(l => l.kind === 'logo');
+
+  const templates = {
+    tet_luxury: {
+      ar: arSel,
+      frame: 'tet_gold',
+      adj: { brightness: 106, contrast: 114, saturate: 118, warmth: 16, sharpness: 35, vignette: 18 },
+      layers: [
+        { kind: 'badge', text: '🧧 SẮM ĐỒ ĐÓN TẾT 2027', x_pct: 50, y_pct: 10, font_size: 26, color: '#FEF08A', bg_color: '#B91C1C', bold: true, rotation: 0 },
+        { kind: 'text', text: titleTxt, x_pct: 50, y_pct: 80, font_size: 40, color: '#FEF08A', bg_color: 'transparent', bold: true, rotation: 0 },
+        { kind: 'badge', text: `🔥 ${priceTxt}`, x_pct: 50, y_pct: 90, font_size: 28, color: '#FFFFFF', bg_color: '#DC2626', bold: true, rotation: 0 },
+      ],
+    },
+    flash_sale_ads: {
+      ar: arSel,
+      frame: 'flash_bar',
+      adj: { brightness: 112, contrast: 118, saturate: 128, warmth: 6, sharpness: 45, vignette: 12 },
+      layers: [
+        { kind: 'text', text: titleTxt, x_pct: 50, y_pct: 10, font_size: 42, color: '#FFFFFF', bg_color: 'transparent', bold: true, rotation: 0 },
+        { kind: 'badge', text: `⚡ ${priceTxt}`, x_pct: 74, y_pct: 20, font_size: 26, color: '#FFFFFF', bg_color: '#EF4444', bold: true, rotation: -4 },
+        { kind: 'badge', text: ctaTxt, x_pct: 50, y_pct: 90, font_size: 27, color: '#0F172A', bg_color: '#FACC15', bold: true, rotation: 0 },
+      ],
+    },
+    korean_winter: {
+      ar: arSel,
+      frame: 'lookbook_border',
+      adj: { brightness: 110, contrast: 98, saturate: 94, warmth: -8, sharpness: 30, vignette: 8 },
+      layers: [
+        { kind: 'text', text: titleTxt, x_pct: 50, y_pct: 12, font_size: 38, color: '#FFFFFF', bg_color: 'transparent', bold: true, rotation: 0 },
+        { kind: 'badge', text: priceTxt, x_pct: 50, y_pct: 89, font_size: 24, color: '#FFFFFF', bg_color: '#0F172A', bold: true, rotation: 0 },
+      ],
+    },
+    review_3pts: {
+      ar: arSel,
+      frame: 'flash_bar',
+      adj: { brightness: 110, contrast: 114, saturate: 112, warmth: 4, sharpness: 42, vignette: 14 },
+      layers: [
+        { kind: 'text', text: titleTxt, x_pct: 50, y_pct: 9, font_size: 38, color: '#FFFFFF', bg_color: 'transparent', bold: true, rotation: 0 },
+        { kind: 'badge', text: '✓ Vải dày mịn chuẩn form', x_pct: 26, y_pct: 77, font_size: 21, color: '#FFFFFF', bg_color: '#0F172A', bold: true, rotation: 0 },
+        { kind: 'badge', text: '✓ Giấu dáng tôn eo cực xinh', x_pct: 28, y_pct: 84, font_size: 21, color: '#FFFFFF', bg_color: '#0F172A', bold: true, rotation: 0 },
+        { kind: 'badge', text: `🔥 ${priceTxt}`, x_pct: 74, y_pct: 89, font_size: 25, color: '#FFFFFF', bg_color: '#EF4444', bold: true, rotation: 0 },
+      ],
+    },
+    kids_cute: {
+      ar: arSel,
+      frame: 'kids_soft',
+      adj: { brightness: 114, contrast: 108, saturate: 118, warmth: 10, sharpness: 30, vignette: 6 },
+      layers: [
+        { kind: 'badge', text: `🧸 ${titleTxt}`, x_pct: 50, y_pct: 11, font_size: 30, color: '#0F172A', bg_color: '#FDE047', bold: true, rotation: 0 },
+        { kind: 'badge', text: `✨ ${priceTxt} · Đủ size cho bé`, x_pct: 50, y_pct: 89, font_size: 25, color: '#FFFFFF', bg_color: '#2563EB', bold: true, rotation: 0 },
+      ],
+    },
+    studio_minimal: {
+      ar: arSel,
+      frame: 'lookbook_border',
+      adj: { brightness: 98, contrast: 122, saturate: 90, warmth: 4, sharpness: 45, vignette: 26 },
+      layers: [
+        { kind: 'text', text: titleTxt, x_pct: 50, y_pct: 83, font_size: 38, color: '#FDE68A', bg_color: 'transparent', bold: true, rotation: 0 },
+        { kind: 'badge', text: priceTxt, x_pct: 50, y_pct: 91, font_size: 23, color: '#FDE68A', bg_color: '#111827', bold: true, rotation: 0 },
+      ],
+    },
+  };
+
+  const tpl = templates[tplKey] || templates.flash_sale_ads;
+  imgStudio.aspectRatio = tpl.ar;
+  imgStudio.frameStyle = tpl.frame;
+  imgStudio.adj = { ...tpl.adj };
+  document.getElementById('imgAspectRatio').value = tpl.ar;
+  imgStudioSyncSlidersUI();
+
+  const newLayers = tpl.layers.map((l, idx) => ({ ...l, id: `tpl_${Date.now()}_${idx}` }));
+  imgStudio.layers = [...keptLogos, ...newLayers];
+  imgStudio.selectedLayerId = newLayers[0]?.id || null;
+  imgStudioSyncInspector();
+  imgStudioRender();
+  showToast('✨ Đã áp khung Ảnh Ads Xu Hướng lên ảnh thật! Bấm vào từng chữ để kéo thả hoặc sửa lại.');
+}
+
+async function imgStudioGenerateTrendPhoto() {
+  const topic = (document.getElementById('trImgTopic')?.value || '').trim();
+  if (!topic) {
+    showToast('⚠️ Hãy nhập tên sản phẩm / trend muốn tạo ảnh (hoặc bấm nút 🎨 Tạo ảnh từ Tab Trend)!');
+    document.getElementById('trImgTopic')?.focus();
+    return;
+  }
+  const btn = document.getElementById('btnGenTrendImg');
+  btn.disabled = true;
+  btn.textContent = '🪄 AI đang thiết kế & vẽ ảnh xu hướng (~8 giây)...';
+
+  try {
+    const payload = {
+      topic,
+      style: document.getElementById('trImgStyle')?.value || 'flash_sale_ads',
+      aspect_ratio: document.getElementById('trImgAspect')?.value || '4:5',
+      price_offer: (document.getElementById('trImgPrice')?.value || '').trim(),
+      shop_cta: (document.getElementById('trImgCta')?.value || '').trim(),
+      extra_notes: (document.getElementById('trImgNotes')?.value || '').trim(),
+      use_gemini_paid: !!document.getElementById('trImgUseGeminiPaid')?.checked,
+    };
+    const res = await fetch('/api/image/trend-generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Không tạo được ảnh xu hướng');
+
+    // Load generated image onto Canva canvas & also synthesize a Blob File so Voice AI Edit works on it too!
+    const blobResp = await fetch(data.image_data_url);
+    const blob = await blobResp.blob();
+    imgStudio.originalFile = new File([blob], `trend-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' });
+
+    await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => {
+        imgStudio.baseImage = im;
+        resolve();
+      };
+      im.onerror = () => reject(new Error('Không hiển thị được ảnh vừa tạo.'));
+      im.src = data.image_data_url;
+    });
+
+    imgStudio.aspectRatio = data.aspect_ratio || '4:5';
+    imgStudio.frameStyle = document.getElementById('trImgAddOverlays')?.checked ? (data.frame_style || 'none') : 'none';
+    imgStudio.rotation = 0;
+    imgStudio.flipH = false;
+    imgStudio.adj = { ...IMG_PRESETS.original };
+    document.getElementById('imgAspectRatio').value = imgStudio.aspectRatio;
+    document.getElementById('imgEmptyHint')?.classList.add('hidden');
+    document.getElementById('imgStudioCanvas')?.classList.remove('hidden');
+    document.getElementById('imgDropZone')?.classList.add('has-image');
+    imgStudioSyncSlidersUI();
+
+    const keptLogos = imgStudio.layers.filter(l => l.kind === 'logo');
+    if (document.getElementById('trImgAddOverlays')?.checked && Array.isArray(data.layers)) {
+      const aiLayers = data.layers.map((l, idx) => ({ ...l, id: `gen_${Date.now()}_${idx}` }));
+      imgStudio.layers = [...keptLogos, ...aiLayers];
+      imgStudio.selectedLayerId = aiLayers[0]?.id || null;
+    } else {
+      imgStudio.layers = [...keptLogos];
+      imgStudio.selectedLayerId = null;
+    }
+    imgStudioSyncInspector();
+    imgStudioRender();
+
+    // Show analysis box
+    const planBox = document.getElementById('aiImagePlanBox');
+    if (planBox) {
+      planBox.classList.remove('hidden');
+      document.getElementById('aiImagePresetBadge').textContent = `${data.style_label} · ${data.engine_used}`;
+      document.getElementById('aiImageAnalysisText').textContent = data.analysis || '';
+      const actions = [];
+      if (data.caption_tip) actions.push(`✍️ Gợi ý caption đăng kèm: ${data.caption_tip}`);
+      actions.push(`📐 Đã tạo ảnh chuẩn ${data.aspect_ratio} (${data.width}×${data.height}px) — kéo sửa chữ hoặc thêm Logo rồi bấm Tải PNG/JPG!`);
+      document.getElementById('aiImageActionsList').innerHTML = actions.map(a => `<li>${esc(a)}</li>`).join('');
+      document.getElementById('aiImageGenNote').textContent = data.generative_note || '';
+    }
+    showToast(`🪄 Đã vẽ xong ảnh xu hướng bằng ${data.engine_used}!`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🪄 AI Vẽ Ảnh Thời Trang Xu Hướng Mới Ngay (Miễn phí)';
   }
 }
 

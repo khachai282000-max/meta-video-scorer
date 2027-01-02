@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sếp Hải — Tự động tìm &amp; chấm điểm chuẩn Meta</title>
-  <link rel="stylesheet" href="/static/style.css?v=131" />
+  <link rel="stylesheet" href="/static/style.css?v=132" />
 </head>
 <body>
   <div class="bg-glow bg-glow-1"></div>
@@ -108,7 +108,7 @@
         <button class="tab" data-tab="links" onclick="switchTab('links')">🔗 Dán link video (TikTok / YT / FB)</button>
         <button class="tab" data-tab="upload" onclick="switchTab('upload')">📤 Tải video từ máy lên</button>
         <button class="tab" data-tab="content" onclick="switchTab('content')">✍️ Làm Content đăng Meta</button>
-        <button class="tab" data-tab="image" onclick="switchTab('image')">🎨 Chỉnh ảnh (Thủ công &amp; AI)</button>
+        <button class="tab" data-tab="image" onclick="switchTab('image')">🎨 Tạo &amp; Chỉnh Ảnh Xu Hướng</button>
       </div>
 
       <!-- TAB 1: AUTO SEARCH -->
@@ -494,15 +494,92 @@
             </div>
           </div>
 
-          <!-- RIGHT: AI REQUEST & MANUAL CANVA CONTROLS -->
+          <!-- RIGHT: TREND STUDIO, AI VOICE EDIT & MANUAL CANVA CONTROLS -->
           <div class="img-controls">
-            <div class="img-mode-tabs">
-              <button id="imgModeBtnAI" class="img-mode-tab active" onclick="switchImgMode('ai')">✨ Chỉnh ảnh AI theo yêu cầu</button>
-              <button id="imgModeBtnManual" class="img-mode-tab" onclick="switchImgMode('manual')">🎨 Chỉnh thủ công (Canva)</button>
+            <div class="img-mode-tabs img-mode-tabs-3">
+              <button id="imgModeBtnTrend" class="img-mode-tab active" onclick="switchImgMode('trend')">🔥 Tạo ảnh Xu Hướng</button>
+              <button id="imgModeBtnAI" class="img-mode-tab" onclick="switchImgMode('ai')">✨ Chỉnh ảnh AI</button>
+              <button id="imgModeBtnManual" class="img-mode-tab" onclick="switchImgMode('manual')">🎨 Canva thủ công</button>
+            </div>
+
+            <!-- MODE 1: 2-IN-1 TRENDING FASHION PHOTO STUDIO -->
+            <div id="imgPanelTrend" class="img-panel active">
+              <div class="trend-img-box">
+                <div style="font-size:13px;font-weight:800;color:#fde68a;margin-bottom:6px;">
+                  🏷️ Thông tin sản phẩm / Trend muốn tạo ảnh
+                </div>
+                <div class="field">
+                  <input id="trImgTopic" type="text" class="input" placeholder="VD: Áo dài cách tân đỏ đón Tết, Đầm tiệc YEP, Quần nỉ lót lông..." />
+                </div>
+                <div class="inline-form-grid mt-12" style="margin-bottom:8px;">
+                  <input id="trImgPrice" type="text" class="input" placeholder="Giá / Ưu đãi (VD: 299K · Freeship)" />
+                  <select id="trImgStyle" class="input">
+                    <option value="flash_sale_ads" selected>🔥 Flash Sale Meta Ads</option>
+                    <option value="tet_luxury">🧧 Tết Đỏ Sang Chảnh</option>
+                    <option value="korean_winter">❄️ Lookbook Hàn Quốc</option>
+                    <option value="studio_minimal">🖤 Studio Sang Trọng</option>
+                    <option value="kids_cute">👶 Đồ Trẻ Em Tươi Sáng</option>
+                    <option value="streetwear_viral">⚡ Streetwear / TikTok Viral</option>
+                  </select>
+                </div>
+                <div class="inline-form-grid" style="margin-bottom:8px;">
+                  <select id="trImgAspect" class="input">
+                    <option value="4:5" selected>Khổ 4:5 (Chuẩn Facebook Ads dọc)</option>
+                    <option value="1:1">Khổ 1:1 (Bài đăng vuông)</option>
+                    <option value="9:16">Khổ 9:16 (Reels / TikTok Photo)</option>
+                    <option value="16:9">Khổ 16:9 (Banner bìa ngang)</option>
+                  </select>
+                  <input id="trImgCta" type="text" class="input" placeholder="CTA (VD: INBOX TƯ VẤN SIZE)" />
+                </div>
+                <div class="field">
+                  <input id="trImgNotes" type="text" class="input" placeholder="Mô tả thêm nếu muốn (VD: mẫu nữ mặc ngoài phố nắng xuân, chất vải lụa...)" />
+                </div>
+              </div>
+
+              <!-- PART A: 1-CLICK TEMPLATES FOR REAL SHOP PHOTO (100% FREE, KEEPS REAL PRODUCT!) -->
+              <div class="trend-img-section mt-12">
+                <div style="font-size:12.8px;font-weight:800;color:#6ee7b7;margin-bottom:6px;">
+                  📸 Kiểu 1 — Gắn khung Ads Xu Hướng lên ẢNH THẬT của shop (Giữ 100% mẫu thật · 0đ)
+                </div>
+                <div class="hint-text" style="margin-top:0;margin-bottom:8px;">
+                  Tải ảnh chụp thật của shop vào khung bên trái rồi bấm 1 mẫu khung dưới đây:
+                </div>
+                <div class="presets-row" style="margin-top:0;">
+                  <button class="chip" onclick="imgStudioApplyTrendTemplate('tet_luxury')">🧧 Tết Đỏ Sang Chảnh</button>
+                  <button class="chip" onclick="imgStudioApplyTrendTemplate('flash_sale_ads')">🔥 Flash Sale 4:5</button>
+                  <button class="chip" onclick="imgStudioApplyTrendTemplate('korean_winter')">❄️ Lookbook Hàn Quốc</button>
+                  <button class="chip" onclick="imgStudioApplyTrendTemplate('review_3pts')">✨ Review 3 Điểm Mạnh</button>
+                  <button class="chip" onclick="imgStudioApplyTrendTemplate('kids_cute')">👶 Đồ Trẻ Em</button>
+                  <button class="chip" onclick="imgStudioApplyTrendTemplate('studio_minimal')">🖤 Luxury Tối Giản</button>
+                </div>
+              </div>
+
+              <!-- PART B: FREE AI GENERATIVE TREND PHOTO (FLUX AI + CANVA OVERLAYS) -->
+              <div class="trend-img-section mt-12" style="border-color:rgba(99,102,241,0.4);">
+                <div style="font-size:12.8px;font-weight:800;color:#93c5fd;margin-bottom:6px;">
+                  🪄 Kiểu 2 — AI Tự Vẽ Ảnh Thời Trang Xu Hướng Mới (Miễn phí 100% · Flux AI)
+                </div>
+                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+                  <label class="checkbox-row" style="font-size:12px;">
+                    <input id="trImgAddOverlays" type="checkbox" checked />
+                    <span>Tự chèn chữ Hook &amp; nhãn giá Canva lên ảnh</span>
+                  </label>
+                  <label class="checkbox-row" style="font-size:12px;">
+                    <input id="trImgUseGeminiPaid" type="checkbox" />
+                    <span>Dùng Gemini Image (nếu có Key trả phí)</span>
+                  </label>
+                </div>
+                <button id="btnGenTrendImg" class="btn btn-primary" style="width:100%;" onclick="imgStudioGenerateTrendPhoto()">
+                  🪄 AI Vẽ Ảnh Thời Trang Xu Hướng Mới Ngay (Miễn phí)
+                </button>
+                <div class="hint-text" style="margin-top:6px;">
+                  💡 Vẽ xong ảnh tự nạp lên bàn Canva bên trái để sếp kéo sửa chữ, chèn Logo shop và tải PNG/JPG nét cao!
+                </div>
+              </div>
             </div>
 
             <!-- AI EDIT BY VOICE / TEXT REQUEST -->
-            <div id="imgPanelAI" class="img-panel active">
+            <div id="imgPanelAI" class="img-panel">
               <div class="field">
                 <label for="imgAiPrompt">Nói hoặc nhập yêu cầu chỉnh ảnh của bạn:</label>
                 <textarea
@@ -850,7 +927,7 @@
   </div> <!-- /#appShell -->
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=131"></script>
-  <script src="/static/image_studio.js?v=131"></script>
+  <script src="/static/app.js?v=132"></script>
+  <script src="/static/image_studio.js?v=132"></script>
 </body>
 </html>
