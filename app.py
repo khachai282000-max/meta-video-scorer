@@ -28,7 +28,7 @@ from services.tiktok_keywords import (
     lookup_product_tiktok_keywords,
     start_keywords_background_refresher,
 )
-from services.image_editor import analyze_and_plan_image_edit
+from services.image_editor import analyze_and_plan_image_edit, generate_trend_image
 from services.meta_scorer import (
     PROVIDER_PRESETS,
     build_technical_only_report,
@@ -771,6 +771,16 @@ class KeywordLookupRequest(BaseModel):
     query: str = ""
 
 
+class TrendImageGenerateRequest(BaseModel):
+    topic: str = ""
+    style: str = "flash_sale_ads"
+    aspect_ratio: str = "4:5"
+    price_offer: str = ""
+    shop_cta: str = ""
+    extra_notes: str = ""
+    use_gemini_paid: bool = False
+
+
 @app.on_event("startup")
 def _on_startup():
     start_trends_background_refresher(DATA_DIR, _load_config)
@@ -1232,6 +1242,26 @@ async def ai_edit_image_endpoint(
     if last_err:
         raise HTTPException(status_code=502, detail=f"AI phân tích ảnh gặp lỗi: {last_err}")
     raise HTTPException(status_code=400, detail="Chưa có API Key AI trong phần Cài đặt.")
+
+
+@app.post("/api/image/trend-generate")
+def trend_generate_image_endpoint(req: TrendImageGenerateRequest):
+    cfg = _load_config()
+    try:
+        return generate_trend_image(
+            topic=req.topic,
+            style=req.style,
+            aspect_ratio=req.aspect_ratio,
+            price_offer=req.price_offer,
+            shop_cta=req.shop_cta,
+            extra_notes=req.extra_notes,
+            use_gemini_paid=req.use_gemini_paid,
+            cfg=cfg,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không tạo được ảnh xu hướng: {exc}")
 
 
 @app.get("/api/trends")
